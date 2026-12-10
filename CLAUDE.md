@@ -1283,3 +1283,12 @@ User: WSL (control side, own Tailscale `100.99.66.40`; server VM = `100.96.241.4
   listens on udp 14540 (no sim running — the local stack had been stopped). Not tested: a real flight from WSL, ROS
   install branch.
 
+
+## Change log — Mission monitor: "ผู้ประสบภัยที่พบ" renamed "จุดที่พบผู้ประสบภัย" (2026-12-10)
+
+The stat counts `persons` rows (pins after the 3 m merge), not people: people closer than `MERGE_RADIUS_M` share one
+pin, and a location error larger than the radius can split one person into two pins. The old title read as a head
+count. `docker/grafana/build_dashboards.py` → new title + description, regenerated `dashboards/mission.json` (only
+panel id 3 changed). Checked: JSON loads (30 panels); a throwaway `aquarius-grafana` build provisions the dashboard
+with the new title, no provisioning errors. Not done: rebuild / push of `aquarius-grafana` (deploy = rebuild +
+`up -d --no-deps grafana`). Idea for later: an estimated head count per pin = most people seen together in one frame.
