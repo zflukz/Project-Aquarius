@@ -136,10 +136,12 @@ SELECT c.coverage_pct
         steps=thresholds((None, "orange"), (50, "yellow"), (90, "green")), no_value="ยังไม่พร้อม",
         description="พื้นที่ที่แนวบินจริงผ่าน / พื้นที่ค้นหา (C4, aq_coverage) · ความกว้างกล้องตั้งที่ตัวแปร swath"
                     " · \"ยังไม่พร้อม\" = ภารกิจนี้ยังไม่มีพื้นที่ค้นหา (search_area)"))
-    P.append(stat("ผู้ประสบภัยที่พบ", f"""
+    P.append(stat("จุดที่พบผู้ประสบภัย", f"""
 SELECT count(*) FROM persons WHERE mission_id = {M} AND status <> 'rejected'""", 5, y, 5,
         steps=thresholds((None, "text"), (1, "red")),
-        description="จำนวนหมุด (คน) หลังรวมการตรวจพบที่ห่างกันไม่เกิน MERGE_RADIUS_M (C5)"))
+        description="จำนวนหมุด (จุดที่พบ) หลังรวมการตรวจพบที่ห่างกันไม่เกิน MERGE_RADIUS_M (C5)"
+                    " · ไม่ใช่จำนวนคน: คนที่อยู่ใกล้กันกว่ารัศมีนี้รวมเป็นหมุดเดียว"
+                    " และตำแหน่งที่คลาดเกินรัศมีทำให้คนเดียวมีได้หลายหมุด"))
     P.append(stat("การตรวจพบ", f"""
 SELECT count(*) FROM survivors WHERE mission_id = {M}""", 10, y, 4,
         description="survivors ทั้งหมดก่อนรวม (หลายเฟรม / หลายลำต่อคน)"))
