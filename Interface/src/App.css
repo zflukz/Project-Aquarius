@@ -3,17 +3,64 @@ html, body, #root { margin: 0; height: 100%; font: 14px system-ui, sans-serif; c
 
 .app { display: flex; height: 100%; }
 .map { flex: 1; }
-aside { width: 320px; padding: 16px; display: flex; flex-direction: column; gap: 12px; border-left: 1px solid #ddd; background: #fff; }
-h1 { margin: 0; font-size: 16px; }
-p { margin: 0; color: #666; }
-.row { display: flex; gap: 8px; }
-button { flex: 1; padding: 8px; border: 1px solid #ccc; border-radius: 6px; background: #f7f7f7; cursor: pointer; font: inherit; }
-button:hover { background: #eee; }
-pre { flex: 1; margin: 0; padding: 8px; overflow: auto; background: #f5f5f5; border-radius: 6px; font-size: 12px; }
-.cursor { font-family: monospace; color: #666; }
-.missing { padding: 16px; }
+aside { width: 380px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; border-left: 1px solid #ddd; background: #fff; overflow: hidden; }
+header { display: flex; align-items: center; gap: 8px; }
+header small { color: #666; }
+h1 { margin: 0; font-size: 16px; flex: 1; }
+h2 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #555; }
+section { display: flex; flex-direction: column; gap: 6px; }
+p { margin: 0; color: #666; font-size: 13px; }
+.meta { color: #444; font-size: 13px; }
+.row { display: flex; gap: 6px; }
+button, .button { flex: 1; padding: 7px 6px; border: 1px solid #ccc; border-radius: 6px; background: #f7f7f7; cursor: pointer; font: inherit; font-size: 13px; text-align: center; }
+button:hover:not(:disabled), .button:hover { background: #eee; }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: #1e88e5; border-color: #1e88e5; color: #fff; font-weight: 600; }
+button.primary:hover:not(:disabled) { background: #1976d2; }
+button.warn { border-color: #fb8c00; color: #b45f00; }
+button.danger { border-color: #e53935; color: #c62828; }
 
-@media (max-width: 700px) {
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+.fields label { display: flex; flex-direction: column; font-size: 12px; color: #555; gap: 2px; }
+.fields input { padding: 5px 6px; border: 1px solid #ccc; border-radius: 5px; font: inherit; }
+
+.dot { width: 10px; height: 10px; border-radius: 50%; }
+.dot.ok { background: #43a047; }
+.dot.bad { background: #e53935; }
+.error { color: #c62828; background: #fdecea; border-radius: 6px; padding: 6px 8px; font-size: 13px; }
+
+.job { font-weight: 600; font-size: 13px; }
+.job.run { color: #1565c0; }
+.job.ok { color: #2e7d32; }
+.job.bad { color: #c62828; }
+.drones { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.drones li { display: grid; grid-template-columns: 12px auto 1fr; grid-template-rows: auto auto; gap: 2px 6px; align-items: center; font-size: 13px; }
+.drones .swatch { width: 12px; height: 12px; border-radius: 50%; border: 1px solid #0003; }
+.drones .state { color: #555; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.drones .bar { grid-column: 2 / 3; height: 6px; background: #eee; border-radius: 3px; overflow: hidden; }
+.drones .bar div { height: 100%; }
+.drones small { color: #666; }
+
+.logsec { flex: 1; min-height: 120px; }
+.loghead { display: flex; align-items: center; }
+.loghead h2 { flex: 1; margin: 0; }
+.loghead button { flex: 0; white-space: nowrap; padding: 3px 8px; }
+pre { flex: 1; margin: 0; padding: 6px 8px; overflow: auto; background: #1b1f24; color: #d6dde5; border-radius: 6px; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+pre time { color: #7d8792; }
+pre .ok { color: #81c784; }
+pre .bad { color: #ef9a9a; }
+pre .head { color: #90caf9; font-weight: 600; }
+.cursor { font-family: monospace; color: #666; font-size: 12px; }
+
+
+@media (max-width: 760px) {
   .app { flex-direction: column; }
-  aside { width: auto; height: 45%; border-left: 0; border-top: 1px solid #ddd; }
+  aside { width: auto; height: 55%; border-left: 0; border-top: 1px solid #ddd; overflow: auto; }
 }
+
+/* Leaflet: search-area vertices (red like the polygon), midpoints, drone home labels */
+.vertex { background: #fff; border: 3px solid #e53935; border-radius: 50%; cursor: move; }
+.vertex.mid { border-width: 2px; background: #ffcdd2; }
+.home-label { background: transparent; border: 0; box-shadow: none; font-weight: 700; color: #000; padding: 0; }
+.home-label::before { display: none; }
+.leaflet-container { cursor: crosshair; }

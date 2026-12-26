@@ -41,6 +41,9 @@ services:
       - SCREEN_SIZE=${SCREEN_SIZE:-1920x1080x24}
       - GZ_FOLLOW=${GZ_FOLLOW-0}            # Gazebo camera follows drone N (empty = free camera)
       - GZ_PARTITION=${GZ_PARTITION:-aquarius}   # Gazebo transport partition, same in telemetry
+      # Gazebo transport to the WSL Gazebo GUI over Tailscale (no multicast there): same in telemetry
+      - GZ_IP=100.96.241.4                  # this VM's Tailscale IP (address other machines fetch topics from)
+      - GZ_RELAY=100.99.66.40               # WSL's Tailscale IP (gets discovery by unicast)
       - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}        # PX4 uXRCE-DDS domain, same in telemetry
       # drone camera models: GstCameraSystem streams RTP/H.264 to this IP, udp 5600+i (set the control computer IP to watch it in a QGC there)
       - PX4_VIDEO_HOST_IP=${PX4_VIDEO_HOST_IP:-127.0.0.1}

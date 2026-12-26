@@ -23,6 +23,10 @@ Env / args (args win):
   AREA_W/AREA_H  area size east / north in metres                 default 80 / 60
   AREA_N/AREA_E  area centre offset from drone 0 home (north/east) default 0 / 0
   AREA_CENTER  area centre as "LAT,LON" instead (wins over AREA_N/AREA_E)
+  AREA_JSON    search area polygon instead of the rectangle: a file (or the JSON itself) in the
+               web interface's format {"points": [{"lat": .., "lng": ..}, ...], ...}
+               ("lon" also accepted, >= 3 points); only grid cells inside it are covered
+  MAX_DIST     refuse a polygon point further than this from drone 0 home (m) default 1000
   SWEEP        line spacing in metres (sensor footprint)          default 5
   ALT          flight altitude (drone i flies ALT + i*ALT_STEP)   default 40
   SPEED        m/s                                                 default 5
@@ -30,10 +34,16 @@ Env / args (args win):
   python3 mcpp_mission.py                       # drone 0, default area
   NUM_DRONES=2 python3 mcpp_mission.py          # both drones share the area
   python3 mcpp_mission.py --plan-only -n 3      # print the plan, no flight
+  python3 mcpp_mission.py -n 2 --area-json area.json    # polygon from the web interface
+
+Each drone's waypoints are also printed as one machine-readable line
+  PLAN {"drone": 0, "alt": 40, "waypoints": [[lat, lon], ...]}
+(read by control_api.py to draw the paths on the web interface's map).
 """
 import argparse
 import asyncio
 import heapq
+import json
 import math
 import os
 import sys
@@ -53,11 +63,95 @@ def build_grid(area_w, area_h, sweep):
     return rows, cols, {(r, c) for r in range(rows) for c in range(cols)}
 
 
+def load_area(source):
+    """Web-interface area JSON (file path or the JSON text) -> [(lat, lon), ...] (>= 3 points)."""
+    text = source if source.lstrip().startswith(("{", "[")) else open(source, encoding="utf-8").read()
+    data = json.loads(text)
+    raw = data.get("points", []) if isinstance(data, dict) else data
+    points = []
+    for p in raw:
+        lat, lon = (p["lat"], p.get("lng", p.get("lon"))) if isinstance(p, dict) else p[:2]
+        lat, lon = float(lat), float(lon)
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise SystemExit(f"area: invalid point {lat},{lon}")
+        points.append((lat, lon))
+    if len(points) > 1 and points[0] == points[-1]:   # closed ring (GeoJSON style)
+        points.pop()
+    if len(points) < 3:
+        raise SystemExit(f"area: need at least 3 points, got {len(points)}")
+    return points
+
+
+def inside(point, polygon):
+    """Ray casting: is (north, east) inside the polygon [(north, east), ...]?"""
+    n, e = point
+    hit = False
+    for (n1, e1), (n2, e2) in zip(polygon, polygon[1:] + polygon[:1]):
+        if (n1 > n) != (n2 > n) and e < e1 + (n - n1) * (e2 - e1) / (n2 - n1):
+            hit = not hit
+    return hit
+
+
+def polygon_area(polygon):
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(polygon, polygon[1:] + polygon[:1]))) / 2
+
+
+def polygon_grid(polygon, sweep):
+    """Coarse grid over the polygon's bounding box; keeps a coarse cell when at least one of its
+    4 sub-cell centres is inside the polygon. Returns rows, cols, cells, origin (SW corner)."""
+    cell = 2 * sweep
+    ns, es = [p[0] for p in polygon], [p[1] for p in polygon]
+    rows = max(1, math.ceil((max(ns) - min(ns)) / cell))
+    cols = max(1, math.ceil((max(es) - min(es)) / cell))
+    origin = ((max(ns) + min(ns)) / 2 - rows * cell / 2, (max(es) + min(es)) / 2 - cols * cell / 2)
+    cells = {(r, c) for r in range(rows) for c in range(cols)
+             if any(inside((origin[0] + (2 * r + dr + 0.5) * sweep, origin[1] + (2 * c + dc + 0.5) * sweep),
+                           polygon) for dr in (0, 1) for dc in (0, 1))}
+    if not cells:
+        raise ValueError(f"search area is smaller than one {cell:g} m cell — draw a bigger area or lower SWEEP")
+    return rows, cols, cells, origin
+
+
 def nearest_cell(cells, point, cell, origin, taken=()):
     n, e = point
     return min((c for c in cells if c not in taken),
                key=lambda rc: (origin[0] + (rc[0] + 0.5) * cell - n) ** 2
                             + (origin[1] + (rc[1] + 0.5) * cell - e) ** 2)
+
+
+def grid_dist(cells, src):
+    """BFS steps from src over 4-connected cells (unreachable cells are missing)."""
+    dist, todo = {src: 0}, [src]
+    for rc in todo:
+        for dr, dc in DIRS:
+            nb = (rc[0] + dr, rc[1] + dc)
+            if nb in cells and nb not in dist:
+                dist[nb] = dist[rc] + 1
+                todo.append(nb)
+    return dist
+
+
+def spread_seeds(cells, starts, cell, origin):
+    """Seeds spread over the area (farthest-point sampling in grid steps), then each drone gets the
+    nearest free seed. Used for polygon areas: the drones usually start together outside / at one edge
+    of the area, and seeds next to each other there box one drone in (region of 1 cell)."""
+    mean = (sum(p[0] for p in starts) / len(starts), sum(p[1] for p in starts) / len(starts))
+    centers = [nearest_cell(cells, mean, cell, origin)]
+    best = grid_dist(cells, centers[0])
+    while len(centers) < len(starts):
+        # cells of a separate piece of the area are unreachable (inf) -> picked first: a drone covers it
+        nxt = max((c for c in cells if c not in centers), key=lambda c: best.get(c, math.inf))
+        centers.append(nxt)
+        for c, d in grid_dist(cells, nxt).items():
+            best[c] = min(best.get(c, math.inf), d)
+    pos = lambda rc: (origin[0] + (rc[0] + 0.5) * cell, origin[1] + (rc[1] + 0.5) * cell)
+    pairs = sorted((math.dist(p, pos(c)), i, k) for i, p in enumerate(starts) for k, c in enumerate(centers))
+    seeds, used = [None] * len(starts), set()
+    for _, i, k in pairs:
+        if seeds[i] is None and k not in used:
+            seeds[i] = centers[k]
+            used.add(k)
+    return seeds
 
 
 def partition(cells, seeds):
@@ -180,17 +274,24 @@ def simplify(path):
     return out
 
 
-def plan(starts, area_w, area_h, area_n, area_e, sweep):
+def plan(starts, area_w, area_h, area_n, area_e, sweep, polygon=None):
     """starts: [(north, east)] of each drone relative to drone 0 home.
-    Returns (paths [[(north, east), ...]] per drone, owner, rows, cols)."""
-    rows, cols, cells = build_grid(area_w, area_h, sweep)
+    polygon: [(north, east), ...] search area instead of the rectangle (area_* ignored).
+    Returns (paths [[(north, east), ...]] per drone, owner, rows, cols, cells)."""
     cell = 2 * sweep
-    origin = (area_n - rows * cell / 2, area_e - cols * cell / 2)   # SW corner
+    if polygon:
+        rows, cols, cells, origin = polygon_grid(polygon, sweep)
+    else:
+        rows, cols, cells = build_grid(area_w, area_h, sweep)
+        origin = (area_n - rows * cell / 2, area_e - cols * cell / 2)   # SW corner
     if len(starts) > len(cells):
         raise ValueError(f"{len(starts)} drones but only {len(cells)} cells — bigger area or smaller SWEEP")
-    seeds = []
-    for p in starts:
-        seeds.append(nearest_cell(cells, p, cell, origin, taken=seeds))
+    if polygon:
+        seeds = spread_seeds(cells, starts, cell, origin)
+    else:   # rectangle around home: unchanged (flight-tested) behaviour
+        seeds = []
+        for p in starts:
+            seeds.append(nearest_cell(cells, p, cell, origin, taken=seeds))
     owner = partition(cells, seeds)
 
     paths = []
@@ -203,17 +304,21 @@ def plan(starts, area_w, area_h, area_n, area_e, sweep):
                 key=lambda j: (to_ne(cycle[j])[0] - p[0]) ** 2 + (to_ne(cycle[j])[1] - p[1]) ** 2)
         ordered = cycle[k:] + cycle[:k]
         paths.append([to_ne(RC) for RC in simplify(ordered)])
-    return paths, owner, rows, cols
+    return paths, owner, rows, cols, cells
 
 
 def path_length(path):
     return sum(math.dist(a, b) for a, b in zip(path, path[1:]))
 
 
-def print_plan(paths, owner, rows, cols, sweep):
-    print(f"MCPP grid: {rows} x {cols} cells of {2 * sweep:g} m  (north up, digit = drone)")
+def print_plan(paths, owner, rows, cols, cells, sweep):
+    print(f"MCPP grid: {rows} x {cols} cells of {2 * sweep:g} m  (north up, digit = drone, . = outside area)")
     for r in reversed(range(rows)):
-        print("  " + " ".join(str(owner.get((r, c), "#")) for c in range(cols)))
+        print("  " + " ".join(str(owner[(r, c)]) if (r, c) in owner else "#" if (r, c) in cells else "."
+                              for c in range(cols)))
+    if len(owner) < len(cells):
+        print(f"  WARNING: {len(cells) - len(owner)} cells (#) not reachable from any drone's region "
+              "(separate piece of the area) — not covered")
     for i, p in enumerate(paths):
         cells = sum(1 for o in owner.values() if o == i)
         print(f"  drone{i}: {cells} cells, {len(p)} waypoints, {path_length(p):.0f} m")
@@ -231,6 +336,36 @@ def latlon_to_ne(home_lat, home_lon, lat, lon):
     return n, e
 
 
+def parse_latlon(text):
+    lat, lon = (float(v) for v in text.strip("{} ").split(","))
+    return lat, lon
+
+
+def area_polygon(args, home_lat, home_lon):
+    """--area-json -> polygon in metres from home (None without it); refuses points > --max-dist."""
+    if not args.area_json:
+        return None
+    polygon = [latlon_to_ne(home_lat, home_lon, lat, lon) for lat, lon in load_area(args.area_json)]
+    far = max(math.hypot(n, e) for n, e in polygon)
+    print(f"search area: polygon of {len(polygon)} points, {polygon_area(polygon):.0f} m2, "
+          f"farthest point {far:.0f} m from home")
+    if far > args.max_dist:
+        raise SystemExit(f"search area point {far:.0f} m from home > MAX_DIST {args.max_dist:g} m — "
+                         "area drawn in the wrong place? raise --max-dist if intended")
+    return polygon
+
+
+def print_plan_lines(home_lat, home_lon, ids, paths, alt, alt_step):
+    """One 'PLAN {json}' line per drone (lat/lon waypoints) for control_api.py / the web map."""
+    out = []
+    for k, path in enumerate(paths):
+        wps = [ne_to_latlon(home_lat, home_lon, n, e) for n, e in path]
+        print("PLAN " + json.dumps({"drone": ids[k], "alt": alt + k * alt_step,
+                                    "waypoints": [[round(a, 7), round(b, 7)] for a, b in wps]}))
+        out.append(wps)
+    return out
+
+
 # ---------------------------------------------------------------- flight
 
 async def connect(drone_id, address, timeout):
@@ -239,19 +374,27 @@ async def connect(drone_id, address, timeout):
     drone = System(port=50051 + drone_id)
     SYSTEMS.append(drone)
     print(f"[drone{drone_id}] connecting {address} ...")
-    await drone.connect(system_address=address)
 
     async def ready():
+        # inside the timeout: mavsdk_server only answers once it has discovered a vehicle
+        await drone.connect(system_address=address)
         async for state in drone.core.connection_state():
             if state.is_connected:
                 break
         async for health in drone.telemetry.health():
-            if health.is_global_position_ok and health.is_home_position_ok:
+            # not is_home_position_ok: MAVSDK can leave it False although HOME_POSITION arrives
+            if health.is_global_position_ok:
                 break
-        async for home in drone.telemetry.home():
+        async for home in drone.telemetry.home():   # waits for the real home position
             return home
 
-    home = await asyncio.wait_for(ready(), timeout)
+    # not wait_for(): it waits for the cancelled MAVSDK stream to finish, which can block forever
+    task = asyncio.ensure_future(ready())
+    done, _ = await asyncio.wait({task}, timeout=timeout)
+    if not done:
+        task.cancel()
+        raise SystemExit(f"[drone{drone_id}] not ready after {timeout:g} s (no connection, global position or home)")
+    home = task.result()
     print(f"[drone{drone_id}] connected, home {home.latitude_deg:.6f}, {home.longitude_deg:.6f}")
     return drone, home
 
@@ -311,16 +454,17 @@ async def run(args):
     starts = [latlon_to_ne(home0.latitude_deg, home0.longitude_deg, h.latitude_deg, h.longitude_deg)
               for _, h in links]
 
-    if args.center:
-        lat, lon = (float(v) for v in args.center.strip("{} ").split(","))
+    polygon = area_polygon(args, home0.latitude_deg, home0.longitude_deg)
+    if args.center and not polygon:
+        lat, lon = parse_latlon(args.center)
         args.area_n, args.area_e = latlon_to_ne(home0.latitude_deg, home0.longitude_deg, lat, lon)
         print(f"area centre {lat:.6f},{lon:.6f} = {args.area_n:+.0f} m N, {args.area_e:+.0f} m E of home")
-    paths, owner, rows, cols = plan(starts, args.area_w, args.area_h, args.area_n, args.area_e, args.sweep)
-    print_plan(paths, owner, rows, cols, args.sweep)
+    result = plan(starts, args.area_w, args.area_h, args.area_n, args.area_e, args.sweep, polygon)
+    print_plan(*result, args.sweep)
+    all_wps = print_plan_lines(home0.latitude_deg, home0.longitude_deg, ids, result[0], args.alt, args.alt_step)
 
     flights = []
-    for k, ((drone, _), path) in enumerate(zip(links, paths)):
-        wps = [ne_to_latlon(home0.latitude_deg, home0.longitude_deg, n, e) for n, e in path]
+    for k, ((drone, _), wps) in enumerate(zip(links, all_wps)):
         # different altitude per drone: transit legs between regions never collide
         flights.append(fly(ids[k], drone, wps, args.alt + k * args.alt_step, args.speed))
     await asyncio.gather(*flights)
@@ -331,8 +475,12 @@ def exit_clean(coro):
     """Run coro, then stop every mavsdk_server and exit. Without this, an error (or SystemExit) leaves
     MAVSDK threads + the mavsdk_server child alive: the script hangs and keeps udp 14540+i busy."""
     code = 0
+    # own loop instead of asyncio.run(): its shutdown awaits every cancelled task, and cancelled MAVSDK
+    # streams can block that forever (a connect timeout never exited). os._exit below cleans up anyway.
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
     try:
-        asyncio.run(coro)
+        loop.run_until_complete(coro)
     except SystemExit as e:
         if e.code not in (None, 0):
             print(e.code if isinstance(e.code, str) else f"exit {e.code}", file=sys.stderr)
@@ -359,6 +507,10 @@ def main():
     ap.add_argument("--area-n", type=float, default=float(env("AREA_N", "0")), help="centre north of home, m")
     ap.add_argument("--area-e", type=float, default=float(env("AREA_E", "0")), help="centre east of home, m")
     ap.add_argument("--center", default=env("AREA_CENTER", ""), help="area centre LAT,LON (instead of --area-n/-e)")
+    ap.add_argument("--area-json", default=env("AREA_JSON", ""),
+                    help="search area polygon: web-interface JSON file (or the JSON text) instead of the rectangle")
+    ap.add_argument("--max-dist", type=float, default=float(env("MAX_DIST", "1000")),
+                    help="refuse polygon points further than this from drone 0 home, m")
     ap.add_argument("--sweep", type=float, default=float(env("SWEEP", "5")), help="line spacing, m")
     ap.add_argument("--alt", type=float, default=float(env("ALT", "40")))
     ap.add_argument("--alt-step", type=float, default=float(env("ALT_STEP", "3")))
@@ -367,11 +519,25 @@ def main():
                     help="--plan-only: drones assumed DRONE_SPACING m apart to the north (Gazebo spawn)")
     ap.add_argument("--connect-timeout", type=float, default=float(env("CONNECT_TIMEOUT", "300")))
     ap.add_argument("--plan-only", action="store_true", help="print the plan, do not connect")
+    ap.add_argument("--home", default=env("HOME_LATLON", ""),
+                    help="--plan-only: drone 0 home LAT,LON (default: centre of --area-json) -> PLAN lines")
     args = ap.parse_args()
 
     if args.plan_only:
         starts = [(k * args.spacing, 0.0) for k in range(args.num_drones)]
-        print_plan(*plan(starts, args.area_w, args.area_h, args.area_n, args.area_e, args.sweep), args.sweep)
+        home = parse_latlon(args.home) if args.home else None
+        if not home and args.area_json:
+            pts = load_area(args.area_json)
+            home = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+        try:
+            polygon = area_polygon(args, *home) if home else None
+            result = plan(starts, args.area_w, args.area_h, args.area_n, args.area_e, args.sweep, polygon)
+        except (ValueError, SystemExit) as e:
+            sys.exit(f"plan failed: {e}")
+        print_plan(*result, args.sweep)
+        if home:
+            ids = list(range(args.drone_id, args.drone_id + args.num_drones))
+            print_plan_lines(*home, ids, result[0], args.alt, args.alt_step)
         return
     exit_clean(run(args))
 

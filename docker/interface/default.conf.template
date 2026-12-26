@@ -1,11 +1,19 @@
-# Rendered by the nginx image's envsubst at start; injects the API key into index.html.
+# Rendered by the nginx image's envsubst at start (only defined env vars are replaced, so $uri /
+# $control_api stay): serves the page, proxies /api/ to drone-control's control_api.py.
 server {
     listen 80;
     root /usr/share/nginx/html;
 
+    # Docker's DNS + a variable: re-resolve drone-control after it is recreated (new IP)
+    resolver 127.0.0.11 valid=10s ipv6=off;
+
+    location /api/ {
+        set $control_api ${CONTROL_API_URL};
+        proxy_pass $control_api;
+        proxy_read_timeout 90s;
+    }
+
     location = /index.html {
-        sub_filter '__GOOGLE_MAPS_API_KEY__' '${GOOGLE_MAPS_API_KEY}';
-        sub_filter_once on;
         add_header Cache-Control no-store;
     }
 

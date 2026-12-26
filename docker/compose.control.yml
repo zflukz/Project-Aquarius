@@ -30,7 +30,30 @@ services:
       - SWEEP=${SWEEP:-5}                     #                  line spacing, m
       - ALT=${ALT:-40}                        #                  altitude, m (KMUTT roofs ~20-30 m near home)
       - SPEED=${SPEED:-5}                     #                  m/s
+      - MAX_DIST=${MAX_DIST:-1000}            # refuse search-area points further than this from home, m
+      # control_api.py for the web interface (profile interface): search mission + feedback log
+      - CONTROL_API=${CONTROL_API:-1}
+      - CONTROL_API_BIND=0.0.0.0              # reached by the interface container only (port not published)
+      - CONTROL_API_PORT=8086
     command: sleep infinity
     stdin_open: true
     tty: true
+    restart: unless-stopped
+
+  # Web interface (profile interface): draw the search area on the map (Esri satellite, same as Grafana), send the MCPP search mission to
+  # drone-control's control_api.py, follow its log / progress, RTL / land. http://localhost:${MAP_PORT:-8085}
+  #   docker compose -f compose.control.yml --profile interface up -d --build interface
+  interface:
+    profiles: [interface]
+    build:
+      context: ..
+      dockerfile: docker/interface/Dockerfile
+    image: ${REGISTRY:-ghcr.io/zflukz}/aquarius-interface:${TAG:-latest}
+    container_name: interface
+    depends_on:
+      - drone-control
+    ports:
+      - "${MAP_PORT:-8085}:80"
+    environment:
+      CONTROL_API_URL: http://drone-control:8086
     restart: unless-stopped

@@ -1,44 +1,38 @@
-import { useEffect, useRef } from "react";
-import { useMap } from "@vis.gl/react-google-maps";
+import { Fragment } from "react";
+import L from "leaflet";
+import { Marker, Polygon, Polyline } from "react-leaflet";
 
-const toPoints = (path) => path.getArray().map((p) => ({ lat: p.lat(), lng: p.lng() }));
+const vertexIcon = L.divIcon({ className: "vertex", iconSize: [14, 14] });
+const midIcon = L.divIcon({ className: "vertex mid", iconSize: [10, 10] });
 
-// Editable polygon: drag a vertex to move it, right-click a vertex to delete it,
-// click inside the polygon to add a point (the map itself doesn't get those clicks).
+// Editable search area: drag a vertex to move it, right-click a vertex to delete it, drag / click a
+// midpoint to insert a vertex there. Clicks on the map (also inside the polygon) add a point (App.jsx).
 export default function AreaPolygon({ points, onChange }) {
-  const map = useMap();
-  const poly = useRef(null);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  if (!points.length) return null;
+  const pos = points.map((p) => [p.lat, p.lng]);
+  const set = (i, ll) => onChange(points.map((p, k) => (k === i ? { lat: ll.lat, lng: ll.lng } : p)));
+  const insert = (i, ll) => onChange([...points.slice(0, i + 1), { lat: ll.lat, lng: ll.lng }, ...points.slice(i + 1)]);
+  const remove = (i) => onChange(points.filter((_, k) => k !== i));
+  const style = { color: "#e53935", weight: 2, fillColor: "#e53935", fillOpacity: 0.2 };
 
-  useEffect(() => {
-    if (!map) return;
-    const p = new google.maps.Polygon({
-      map,
-      editable: true,
-      strokeColor: "#e53935",
-      fillColor: "#e53935",
-      fillOpacity: 0.2,
-    });
-    p.addListener("click", (e) => {
-      if (e.vertex == null && e.edge == null) onChangeRef.current([...toPoints(p.getPath()), e.latLng.toJSON()]);
-    });
-    p.addListener("contextmenu", (e) => {
-      if (e.vertex != null) onChangeRef.current(toPoints(p.getPath()).filter((_, i) => i !== e.vertex));
-    });
-    poly.current = p;
-    return () => p.setMap(null);
-  }, [map]);
-
-  useEffect(() => {
-    const p = poly.current;
-    if (!p) return;
-    p.setPath(points);
-    const path = p.getPath();
-    const update = () => onChangeRef.current(toPoints(path));
-    const listeners = ["insert_at", "set_at", "remove_at"].map((ev) => path.addListener(ev, update));
-    return () => listeners.forEach((l) => l.remove());
-  }, [points, map]);
-
-  return null;
+  return (
+    <>
+      {points.length > 2 ? <Polygon positions={pos} pathOptions={style} /> : <Polyline positions={pos} pathOptions={style} />}
+      {points.map((p, i) => {
+        const next = points[(i + 1) % points.length];
+        const showMid = points.length > 2 || i < points.length - 1;
+        const mid = { lat: (p.lat + next.lat) / 2, lng: (p.lng + next.lng) / 2 };
+        return (
+          <Fragment key={i}>
+            <Marker position={p} icon={vertexIcon} draggable
+              eventHandlers={{ dragend: (e) => set(i, e.target.getLatLng()), contextmenu: () => remove(i) }} />
+            {showMid && points.length > 1 && (
+              <Marker position={mid} icon={midIcon} draggable opacity={0.7}
+                eventHandlers={{ dragend: (e) => insert(i, e.target.getLatLng()), click: () => insert(i, mid) }} />
+            )}
+          </Fragment>
+        );
+      })}
+    </>
+  );
 }

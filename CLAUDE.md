@@ -35,7 +35,7 @@ C database, D dashboard, E survivors / post-mission, F evaluation); M = `communi
 | :--- | :--- | :--- | :--- | :--- |
 | P0 Simulation | PX4 SITL ×N + Gazebo in Docker, camera model; world **KMUTT** since 2026-11-21 (was Baylands) | us | ✅ | done with Gazebo (user); KMUTT: 2-drone flight PASSED locally, px4-sim image not rebuilt / pushed yet |
 | P1 Infra / deploy | compose local / server / control, GHCR images, `aquarius` CLI, VM pull, split mode | us | 🟡 | running on the VM server but an **old version** → push current images + `aquarius update` on the VM |
-| P2 Area input | user picks the search area | us | 🟡 | map UI done on branch **`FEAT-WEB-DASHBOARD`** (not merged; polygon is only copied to the clipboard, not sent to the planner — see "P2 area input" below); this branch: CLI rectangle `LAT,LON --size WxH` only; DB `search_area` not created for real flights |
+| P2 Area input | user picks the search area | us | 🟡 | **since 2026-11-30 the web UI is the control station** (`Interface/` + `Drone-Control/control_api.py`, compose profile `interface`): polygon → polygon MCPP → missions over MAVLink, feedback log / progress / planned paths in the page (change log 2026-11-30); not flown from the UI yet; DB `search_area` still not created for real flights |
 | P3 Central planning (MCPP) | partition + STC per drone → PX4 missions over MAVLink | us | ✅ | **2-drone flight PASSED 2026-11-14** (`aquarius start coverage --size 40x30 --drones 2`, see change log); 1-drone flight PASSED, `--plan-only` 1–4 drones; still missing: polygon area, planned paths not written to `flight_paths`; Grafana checked via DB only (not by eye) |
 | P4 Telemetry + data pipeline | MAVLink → MQTT → Telegraf, ROS 2 → Kafka → ingestion → TimescaleDB + PostGIS (A, B, C; M1, M2; T2, T5) | us + data team | 🟡 | built, **not tested by the user** (Claude's local tests only, VM not tested) |
 | P5 Dashboard | Grafana Fleet, Mission monitor, Path compare (D) | us + data team | ✅ | Grafana runs (user); gap: coverage % / planned path empty for real flights until P2 / P3 write `search_area` / `flight_paths` |
@@ -1283,3 +1283,79 @@ User: WSL (control side, own Tailscale `100.99.66.40`; server VM = `100.96.241.4
   listens on udp 14540 (no sim running — the local stack had been stopped). Not tested: a real flight from WSL, ROS
   install branch.
 
+
+## Change log — web interface = drone control: search mission + feedback log (2026-11-30)
+
+User: the interface (merged from `FEAT-WEB-DASHBOARD`) should be the drone control — send the search mission and show a
+feedback log. Closes P2 gaps 1, 2, 4, 5 and the "polygon MCPP" step.
+- **`Drone-Control/mcpp_mission.py`:** `--area-json FILE|JSON` / `AREA_JSON` = polygon in the UI format (`points`
+  `lat` + `lng` or `lon`, closed ring OK, >= 3 points); grid over the bounding box keeps a coarse cell if one of its 4
+  sub-cell centres is inside (ray casting). Polygon mode seeds the partition by farthest-point sampling + nearest-drone
+  matching (`spread_seeds`) — with the old nearest-cell seeds, drones starting together at one edge boxed one drone in
+  (1 cell vs 36); 1–4 drones now balanced. Rectangle mode unchanged (same plan as the flight-tested one).
+  `--max-dist` / `MAX_DIST` (1000 m) refuses polygon points far from drone 0 home (area drawn in the wrong place).
+  Prints `PLAN {"drone", "alt", "waypoints"}` per drone; `--plan-only --home LAT,LON` (default: area centre).
+  Map legend `.` = outside the area, `#` = unreachable piece (warning).
+- **Fix (also in the user's installed copy):** after `CONNECT_TIMEOUT` the script **never exited** — `drone.connect()`
+  blocks until mavsdk_server discovers a vehicle (it was outside the timeout), and `asyncio.run()` / `wait_for()` wait
+  for cancelled MAVSDK streams. Now connect is inside the timeout, `asyncio.wait` + own event loop in `exit_clean`.
+  Tested: drone 9 (none) → `not ready after 6 s`, exit 1, no `mavsdk_server` left. Also took over the 2026-11-28
+  `is_home_position_ok` fix from `aquarius-control/` (that folder itself not updated — `install_control_computer.sh
+  --update` copies from `Drone-Control/`).
+- **New `Drone-Control/control_api.py`** (stdlib only): `POST /api/preview` (plan only), `/api/mission` (runs
+  `mcpp_mission.py --area-json` as a job), `/api/command` `rtl|land` (Ctrl+C → TERM → KILL the job's process group,
+  incl. mavsdk_server, then `mission_cli.py rtl|land` per drone), `GET /api/state?since=N` (job, per-drone home /
+  state / waypoint i/n parsed from the log, planned paths, new log lines). Refuses a start when udp 14540+i is busy
+  (`aquarius start` job) → 409. POST must be `application/json` (no CORS → foreign pages can't send commands). No
+  login: bind 127.0.0.1 natively, compose 0.0.0.0 but port not published.
+- **drone-control:** entrypoint starts the API when `CONTROL_API=1` (compose default 1, port 8086); env `MAX_DIST`.
+  **Image rebuild needed** (Drone-Control COPY layer).
+- **Interface:** sections area (undo / clear / copy / **load JSON** for mock areas) → mission settings (drones, alt,
+  alt step, sweep, speed) → Preview / **Start search** (confirm) / RTL / Land → status (job, per-drone progress bars)
+  → dark feedback log (auto-scroll); map shows the planned path per drone (colour = drone) and home markers;
+  "Go to drones". Polls `/api/state` 1 s. nginx proxies `/api/` → `CONTROL_API_URL` (`http://drone-control:8086`,
+  Docker DNS re-resolved); `npm run dev` proxies to 127.0.0.1:8086.
+- **Compose:** service `interface` (profile `interface`) in `compose.local.yml` + `compose.control.yml`,
+  `MAP_PORT` default **8085** (8090 = imagestream); `compose.map.yml` deleted. `.env.example`: `MAX_DIST`,
+  `MAP_PORT=8085`, `CONTROL_API`. Start: `docker compose -f compose.local.yml --profile interface up -d --build
+  drone-control interface` → http://localhost:8085 (needs `GOOGLE_MAPS_API_KEY` in `.env`).
+- **Tested:** planner `--plan-only` rect + polygon 1–4 drones, far area / 1 point refused; API in WSL (venv, drone 9
+  only so no real drone was commanded): 19/19 checks (validation 400 / 415 / 409, preview paths, mission job
+  lifecycle, connect timeout, stop leaves no mavsdk_server, udp freed, log `since`); `npm run build` OK;
+  `compose config` OK. **Not tested:** the page in a browser (no Maps key used), images (Docker Desktop was stopped),
+  RTL / land over the API against real drones, a full flight started from the UI.
+- **Same day — map = Grafana's map:** user asked the interface map to match Grafana. Google Maps
+  (`@vis.gl/react-google-maps`) → **Leaflet** (`leaflet` 1.9 + `react-leaflet` 4) with the Fleet dashboard's basemap:
+  Esri World Imagery xyz, start 13.6508, 100.4938 zoom 18 (native tiles to 19, zoom 21). **No API key any more** —
+  `GOOGLE_MAPS_API_KEY` removed from compose, nginx template (`sub_filter`), `index.html`, `.env.example` (P2 gap 7
+  gone). Polygon editor rewritten: click adds, drag vertex, right-click deletes, drag / click a midpoint inserts;
+  area m² computed in the page (spherical, R 6378137, same formula as Google's). Paths: preview dashed, mission solid;
+  homes = numbered circles. Checked: `npm run build`, `compose config`, and **rendered in headless Chrome**
+  (vite dev + `control_api.py` on Windows, a preview sent via `/api/preview`): Esri KMUTT imagery, 2 drone paths,
+  status + log filled. Polygon editing by mouse not exercised (headless screenshot only).
+- **Run end to end in Docker (same day, user: "run it by yourself"):** Docker Desktop had **no images / build cache**
+  (volumes kept) → pulled `docker.io/flukzzz/aquarius-px4-sim:latest` (built 2026-11-27: KMUTT, no QGC, world-timeout
+  patch), built `drone-control` + `interface` from the repo; started only `px4-sim drone-control interface`
+  (`--profile interface --no-build`, shell env `REGISTRY=docker.io/flukzzz TAG=latest PX4_NUM_DRONES=2 NUM_DRONES=2
+  HEADLESS=1 PX4_GZ_WORLD=kmutt`; `.env` not read). Both drones linked in ~2 min; `localhost:8085` page 200,
+  `/api/health` through nginx OK.
+  - **Search mission via `POST localhost:8085/api/mission`** (= the Start search button; 5-point polygon near home,
+    2 drones, 40 / 43 m): 1231 m2, 9 + 9 cells, 19 + 16 waypoints, both flew, RTL, landed, `MCPP coverage flight
+    PASSED`, job `finished OK`, 175 s, no mavsdk_server left. Headless-Chrome screenshot mid-flight: Esri map with both
+    paths + homes, "mission: running", per-drone progress bars, live log.
+  - **RTL mid-mission via `/api/command`:** first try the API sent SIGINT and waited 5 s — `mcpp_mission.py` ignored
+    it and **armed / took off meanwhile** → **fix:** `stop_job` sends SIGTERM to the process group at once (2 s, then
+    KILL). Rebuilt drone-control; retest at waypoint 3: command returned in 1 s, mission killed (exit -15), `mission_cli
+    rtl` for both, PX4 log "Return: start return … land at destination … Disarmed by landing" for both. (MAVSDK shows
+    `mode MISSION` after disarm — display only.) nginx re-resolved the recreated drone-control by itself.
+  - Not tested: Land button, drawing the polygon by mouse in a real browser, telemetry / Grafana in this run (not
+    started), camera model. Left running: px4-sim, drone-control, interface.
+
+## Change log — Gazebo topics to WSL: `GZ_IP` / `GZ_RELAY` also on px4-sim (2026-12-01)
+
+User: `gz topic -l` in WSL (Tailscale 100.99.66.40) listed only 4 topics (clock, dynamic_pose/info, 2 camera images).
+Cause: `GZ_IP=100.96.241.4` / `GZ_RELAY=100.99.66.40` had been added to the **telemetry** service only → WSL only
+learned the topics telemetry's gz nodes subscribe to; the Gazebo server in **px4-sim** never relayed its topics.
+Fix: same two lines in `compose.server.yml` px4-sim (hard-coded IPs like telemetry). Not tested (no VM access);
+risk: `GZ_IP` = tailscale0 (no multicast) could break px4-sim ↔ telemetry discovery on the VM → check camera 8083 /
+ground truth after the restart; fallback = drop `GZ_IP` from both, keep `GZ_RELAY`.
