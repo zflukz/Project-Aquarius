@@ -1,3 +1,0 @@
-gazebo
-px4
-ros2
