@@ -28,36 +28,39 @@
   "templating": {
     "list": [
       {
-        "name": "mission",
+        "name": "mission_id",
         "label": "ภารกิจ",
         "type": "query",
         "datasource": {
           "type": "grafana-postgresql-datasource",
           "uid": "aquarius-tsdb"
         },
-        "query": "SELECT mission_id::text AS __value, coalesce(name, left(mission_id::text, 8)) || ' · ' || coalesce(to_char(last_ts AT TIME ZONE 'Asia/Bangkok', 'DD Mon HH24:MI'), 'no data') AS __text FROM missions ORDER BY last_ts DESC NULLS LAST LIMIT 50",
+        "query": "SELECT 'latest' AS __value, 'ล่าสุด (สด)' AS __text UNION ALL (SELECT mission_id::text, coalesce(name, left(mission_id::text, 8)) || ' · ' || coalesce(to_char(last_ts AT TIME ZONE 'Asia/Bangkok', 'DD Mon HH24:MI'), 'no data') FROM missions ORDER BY last_ts DESC NULLS LAST LIMIT 50)",
         "refresh": 2,
         "sort": 0,
         "includeAll": false,
         "multi": false,
-        "current": {},
+        "current": {
+          "text": "ล่าสุด (สด)",
+          "value": "latest"
+        },
         "options": [],
         "hide": 0
       },
       {
-        "name": "swath",
+        "name": "swath_m",
         "label": "ความกว้างกล้อง (m)",
         "type": "custom",
         "query": "0,30,70",
         "current": {
-          "text": "70",
-          "value": "70"
+          "text": "0",
+          "value": "0"
         },
         "options": [],
         "hide": 0,
         "includeAll": false,
         "multi": false,
-        "description": "0 = นับช่องที่เส้นบินผ่าน (C4) · 70 = ภาพกว้างจริงที่ความสูง 30 m (HFOV 100°)"
+        "description": "0 = นับช่องที่เส้นบินผ่าน (C4, ค่าเริ่มต้น) · 70 = ภาพกว้างจริงที่ความสูง 30 m (HFOV 100°)"
       },
       {
         "name": "stream_url",
@@ -96,7 +99,7 @@
       "id": 2,
       "type": "stat",
       "title": "Coverage",
-      "description": "พื้นที่ที่แนวบินจริงผ่าน / พื้นที่ค้นหา (C4, aq_coverage) · ความกว้างกล้องตั้งที่ตัวแปร swath · \"ยังไม่พร้อม\" = ภารกิจนี้ยังไม่มีพื้นที่ค้นหา (search_area)",
+      "description": "พื้นที่ที่แนวบินจริงผ่าน / พื้นที่ค้นหา (C4, aq_coverage) · ความกว้างกล้องตั้งที่ตัวแปร swath_m · \"ยังไม่พร้อม\" = ภารกิจนี้ยังไม่มีแผนบิน (search_area สร้างจากแผนที่อยู่ใน PX4)",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "aquarius-tsdb"
@@ -117,7 +120,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT c.coverage_pct\n  FROM search_area a, aq_coverage(a.area_id, 'flown', $swath) c\n WHERE a.area_id = aq_current_area(NULLIF('$mission', '')::uuid)"
+          "rawSql": "\nSELECT c.coverage_pct\n  FROM search_area a, aq_coverage(a.area_id, 'flown', $swath_m) c\n WHERE a.area_id = aq_current_area((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1))"
         }
       ],
       "fieldConfig": {
@@ -188,7 +191,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT count(*) FROM persons WHERE mission_id = NULLIF('$mission', '')::uuid AND status <> 'rejected'"
+          "rawSql": "\nSELECT count(*) FROM persons WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND status <> 'rejected'"
         }
       ],
       "fieldConfig": {
@@ -255,7 +258,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT count(*) FROM survivors WHERE mission_id = NULLIF('$mission', '')::uuid"
+          "rawSql": "\nSELECT count(*) FROM survivors WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1)"
         }
       ],
       "fieldConfig": {
@@ -318,7 +321,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT count(*) FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '10 seconds')"
+          "rawSql": "\nSELECT count(*) FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '10 seconds')"
         }
       ],
       "fieldConfig": {
@@ -444,7 +447,7 @@
       "id": 8,
       "type": "geomap",
       "title": "แผนที่ภารกิจ",
-      "description": "กริดเปลี่ยนเป็นสีเขียวเมื่อแนวบินจริงผ่าน (D2) · จุดเทา = แนวบินตามแผน mCPP · สามเหลี่ยมแดง = หมุดผู้ประสบภัย ตัวเลข = จำนวนครั้งที่ตรวจพบ · วงกลมฟ้า = ตำแหน่งจริง (demo/F3)",
+      "description": "กริดเปลี่ยนเป็นสีเขียวเมื่อแนวบินจริงผ่าน (D2) · เส้นขาว + สี่เหลี่ยม = แนวบินตามแผนที่อ่านกลับจาก PX4 · สามเหลี่ยมแดง = หมุดผู้ประสบภัย ตัวเลข = จำนวนครั้งที่ตรวจพบ · วงกลมฟ้า = ตำแหน่งจริง (demo/F3)",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "aquarius-tsdb"
@@ -465,7 +468,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT lat, lon, CASE WHEN covered THEN 1 ELSE 0 END AS covered, cell_row AS \"แถว\", cell_col AS \"คอลัมน์\"\n  FROM aq_cell_coverage(aq_current_area(NULLIF('$mission', '')::uuid), $swath)"
+          "rawSql": "\nSELECT lat, lon, CASE WHEN covered THEN 'ค้นแล้ว' ELSE 'ยังไม่ค้น' END AS covered, cell_row AS \"แถว\", cell_col AS \"คอลัมน์\"\n  FROM aq_cell_coverage(aq_current_area((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1)), $swath_m)"
         },
         {
           "refId": "B",
@@ -476,7 +479,18 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT ST_Y(p.geom) AS lat, ST_X(p.geom) AS lon, fp.drone_id\n  FROM flight_paths fp,\n       LATERAL ST_DumpPoints(ST_Segmentize(fp.geom::geography, 10)::geometry) p\n WHERE fp.mission_id = NULLIF('$mission', '')::uuid AND fp.kind = 'planned'\n   AND fp.version = (SELECT max(version) FROM flight_paths q\n                      WHERE q.mission_id = fp.mission_id AND q.drone_id = fp.drone_id AND q.kind = 'planned')"
+          "rawSql": "\nSELECT ST_Y(p.geom) AS lat, ST_X(p.geom) AS lon, fp.drone_id\n  FROM flight_paths fp\n  LEFT JOIN search_area a ON a.area_id = aq_current_area((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1)),\n       -- a dot every 2 m, further apart on long plans\n       LATERAL ST_DumpPoints(ST_Segmentize(fp.geom::geography, greatest(2, ST_Length(fp.geom::geography) / 600))::geometry) p\n WHERE fp.mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND fp.kind = 'planned'\n   AND (a.flown_from IS NULL OR fp.created_at >= a.flown_from)\n   AND fp.version = (SELECT max(version) FROM flight_paths q\n                      WHERE q.mission_id = fp.mission_id AND q.drone_id = fp.drone_id AND q.kind = 'planned')"
+        },
+        {
+          "refId": "G",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aquarius-tsdb"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "\nSELECT ST_Y(p.geom) AS lat, ST_X(p.geom) AS lon, fp.drone_id, p.path[1] AS \"จุดที่\"\n  FROM flight_paths fp\n  LEFT JOIN search_area a ON a.area_id = aq_current_area((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1)),\n       LATERAL ST_DumpPoints(fp.geom) p\n WHERE fp.mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND fp.kind = 'planned'\n   AND (a.flown_from IS NULL OR fp.created_at >= a.flown_from)\n   AND fp.version = (SELECT max(version) FROM flight_paths q\n                      WHERE q.mission_id = fp.mission_id AND q.drone_id = fp.drone_id AND q.kind = 'planned')"
         },
         {
           "refId": "C",
@@ -487,7 +501,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT DISTINCT ON (drone_id, time_bucket('2 seconds', ts)) lat, lon, drone_id\n  FROM telemetry\n WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts) AND (alt_rel IS NULL OR alt_rel >= 2)\n ORDER BY drone_id, time_bucket('2 seconds', ts), ts"
+          "rawSql": "\nSELECT DISTINCT ON (drone_id, time_bucket('1 second', ts)) lat, lon, drone_id\n  FROM telemetry\n WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts) AND (alt_rel IS NULL OR alt_rel >= 2)\n ORDER BY drone_id, time_bucket('1 second', ts), ts"
         },
         {
           "refId": "D",
@@ -498,7 +512,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id, lat, lon, round(battery_pct) AS \"แบต %\", nav_state AS \"โหมด\"\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour')"
+          "rawSql": "\nSELECT drone_id, lat, lon, round(battery_pct) AS \"แบต %\", nav_state AS \"โหมด\"\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour')"
         },
         {
           "refId": "E",
@@ -509,7 +523,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT lat, lon, n_detections AS \"ตรวจพบ\", round(max_conf::numeric, 2) AS \"มั่นใจ\", status\n  FROM survivor_pins WHERE mission_id = NULLIF('$mission', '')::uuid AND status <> 'rejected'"
+          "rawSql": "\nSELECT lat, lon, n_detections AS \"ตรวจพบ\", round(max_conf::numeric, 2) AS \"มั่นใจ\", status\n  FROM survivor_pins WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND status <> 'rejected'"
         },
         {
           "refId": "F",
@@ -520,7 +534,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT lat, lon, label FROM ground_truth_persons WHERE mission_id = NULLIF('$mission', '')::uuid"
+          "rawSql": "\nSELECT lat, lon, label FROM ground_truth_persons WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1)"
         }
       ],
       "fieldConfig": {
@@ -605,26 +619,22 @@
             },
             "properties": [
               {
-                "id": "color",
-                "value": {
-                  "mode": "thresholds"
-                }
-              },
-              {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "value": null,
-                      "color": "#8e8e8e"
-                    },
-                    {
-                      "value": 1,
-                      "color": "green"
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ค้นแล้ว": {
+                        "color": "#00c853",
+                        "index": 0
+                      },
+                      "ยังไม่ค้น": {
+                        "color": "#8e8e8e",
+                        "index": 1
+                      }
                     }
-                  ]
-                }
+                  }
+                ]
               }
             ]
           }
@@ -635,7 +645,7 @@
           "id": "fit",
           "lat": 0,
           "lon": 0,
-          "zoom": 16,
+          "zoom": 19,
           "allLayers": true,
           "padding": 10,
           "maxZoom": 19
@@ -662,15 +672,15 @@
             "config": {
               "style": {
                 "size": {
-                  "fixed": 7,
-                  "min": 7,
-                  "max": 7
+                  "fixed": 6,
+                  "min": 6,
+                  "max": 6
                 },
                 "color": {
                   "fixed": "#8e8e8e",
                   "field": "covered"
                 },
-                "opacity": 0.45,
+                "opacity": 0.6,
                 "symbol": {
                   "mode": "fixed",
                   "fixed": "img/icons/marker/square.svg"
@@ -705,14 +715,14 @@
             "config": {
               "style": {
                 "size": {
-                  "fixed": 2,
-                  "min": 2,
-                  "max": 2
+                  "fixed": 1.5,
+                  "min": 1.5,
+                  "max": 1.5
                 },
                 "color": {
-                  "fixed": "#b0b0b0"
+                  "fixed": "#ffffff"
                 },
-                "opacity": 0.6,
+                "opacity": 0.9,
                 "symbol": {
                   "mode": "fixed",
                   "fixed": "img/icons/marker/circle.svg"
@@ -738,6 +748,49 @@
             "filterData": {
               "id": "byRefId",
               "options": "B"
+            },
+            "tooltip": true
+          },
+          {
+            "type": "markers",
+            "name": "จุดบินตามแผน",
+            "config": {
+              "style": {
+                "size": {
+                  "fixed": 5,
+                  "min": 5,
+                  "max": 5
+                },
+                "color": {
+                  "fixed": "blue",
+                  "field": "drone_id"
+                },
+                "opacity": 0.8,
+                "symbol": {
+                  "mode": "fixed",
+                  "fixed": "img/icons/marker/square.svg"
+                },
+                "symbolAlign": {
+                  "horizontal": "center",
+                  "vertical": "center"
+                },
+                "rotation": {
+                  "fixed": 0,
+                  "mode": "mod",
+                  "min": -360,
+                  "max": 360
+                }
+              },
+              "showLegend": false
+            },
+            "location": {
+              "mode": "coords",
+              "latitude": "lat",
+              "longitude": "lon"
+            },
+            "filterData": {
+              "id": "byRefId",
+              "options": "G"
             },
             "tooltip": true
           },
@@ -966,7 +1019,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id AS \"โดรน\", round(battery_pct) AS \"แบต %\", round(alt_rel::numeric, 1) AS \"สูง (m)\",\n       round(speed_ms::numeric, 1) AS \"เร็ว (m/s)\", nav_state AS \"โหมด\", armed,\n       landed AS \"บนพื้น\", gps_satellites AS \"ดาวเทียม\", health_ok AS \"สุขภาพ\",\n       round(age_s::numeric, 1) AS \"ล่าสุด (s)\"\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour')"
+          "rawSql": "\nSELECT drone_id AS \"โดรน\", round(battery_pct) AS \"แบต %\", round(alt_rel::numeric, 1) AS \"สูง (m)\",\n       round(speed_ms::numeric, 1) AS \"เร็ว (m/s)\", nav_state AS \"โหมด\", armed,\n       landed AS \"บนพื้น\", gps_satellites AS \"ดาวเทียม\", health_ok AS \"สุขภาพ\",\n       round(age_s::numeric, 1) AS \"ล่าสุด (s)\"\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour')"
         }
       ],
       "fieldConfig": {
@@ -1121,7 +1174,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, avg(battery_remaining) * 100 AS \"แบต %\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts)\n GROUP BY 1, drone_id ORDER BY 1"
+          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, avg(battery_remaining) * 100 AS \"แบต %\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts)\n GROUP BY 1, drone_id ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -1180,7 +1233,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, avg(alt_rel) AS \"สูง (m)\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts)\n GROUP BY 1, drone_id ORDER BY 1"
+          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, avg(alt_rel) AS \"สูง (m)\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts)\n GROUP BY 1, drone_id ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -1237,7 +1290,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT left(person_id::text, 8) AS \"หมุด\", status AS \"สถานะ\", n_detections AS \"ตรวจพบ (ครั้ง)\",\n       round(max_conf::numeric, 2) AS \"มั่นใจสูงสุด\", round(lat::numeric, 6) AS lat, round(lon::numeric, 6) AS lon,\n       first_ts AS \"พบครั้งแรก\", last_ts AS \"เห็นล่าสุด\", best_snapshot AS \"ภาพหลักฐาน\"\n  FROM survivor_pins WHERE mission_id = NULLIF('$mission', '')::uuid ORDER BY first_ts"
+          "rawSql": "\nSELECT left(person_id::text, 8) AS \"หมุด\", status AS \"สถานะ\", n_detections AS \"ตรวจพบ (ครั้ง)\",\n       round(max_conf::numeric, 2) AS \"มั่นใจสูงสุด\", round(lat::numeric, 6) AS lat, round(lon::numeric, 6) AS lon,\n       first_ts AS \"พบครั้งแรก\", last_ts AS \"เห็นล่าสุด\", best_snapshot AS \"ภาพหลักฐาน\"\n  FROM survivor_pins WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) ORDER BY first_ts"
         }
       ],
       "fieldConfig": {
@@ -1289,7 +1342,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id, (gps_fix_type)::int AS value\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour') ORDER BY length(drone_id), drone_id"
+          "rawSql": "\nSELECT drone_id, (gps_fix_type)::int AS value\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour') ORDER BY length(drone_id), drone_id"
         }
       ],
       "fieldConfig": {
@@ -1405,7 +1458,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id, (gps_satellites)::int AS value\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour') ORDER BY length(drone_id), drone_id"
+          "rawSql": "\nSELECT drone_id, (gps_satellites)::int AS value\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour') ORDER BY length(drone_id), drone_id"
         }
       ],
       "fieldConfig": {
@@ -1487,7 +1540,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id, (health_ok)::int AS value\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour') ORDER BY length(drone_id), drone_id"
+          "rawSql": "\nSELECT drone_id, (health_ok)::int AS value\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour') ORDER BY length(drone_id), drone_id"
         }
       ],
       "fieldConfig": {
@@ -1578,7 +1631,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id, (landed)::int AS value\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour') ORDER BY length(drone_id), drone_id"
+          "rawSql": "\nSELECT drone_id, (landed)::int AS value\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour') ORDER BY length(drone_id), drone_id"
         }
       ],
       "fieldConfig": {
@@ -1669,7 +1722,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id, (round(cpu_load))::int AS value\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour') ORDER BY length(drone_id), drone_id"
+          "rawSql": "\nSELECT drone_id, (round(cpu_load))::int AS value\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour') ORDER BY length(drone_id), drone_id"
         }
       ],
       "fieldConfig": {
@@ -1751,7 +1804,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id, (CASE WHEN mission_total > 0 THEN round(100.0 * (mission_seq + 1) / mission_total) END)::int AS value\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour') ORDER BY length(drone_id), drone_id"
+          "rawSql": "\nSELECT drone_id, (CASE WHEN mission_total > 0 THEN round(100.0 * (mission_seq + 1) / mission_total) END)::int AS value\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour') ORDER BY length(drone_id), drone_id"
         }
       ],
       "fieldConfig": {
@@ -1825,7 +1878,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, avg(battery_voltage) AS \"V\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts) AND battery_voltage IS NOT NULL\n GROUP BY 1, drone_id ORDER BY 1"
+          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, avg(battery_voltage) AS \"V\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts) AND battery_voltage IS NOT NULL\n GROUP BY 1, drone_id ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -1882,7 +1935,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, max(gps_satellites) AS \"ดวง\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts) AND gps_satellites IS NOT NULL\n GROUP BY 1, drone_id ORDER BY 1"
+          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, max(gps_satellites) AS \"ดวง\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts) AND gps_satellites IS NOT NULL\n GROUP BY 1, drone_id ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -1940,7 +1993,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id || ' eph' AS metric, avg(gps_eph) AS \"m\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts) AND gps_eph IS NOT NULL GROUP BY 1, drone_id\nUNION ALL\nSELECT $__timeGroupAlias(ts, '2s'), drone_id || ' epv' AS metric, avg(gps_epv) AS \"m\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts) AND gps_epv IS NOT NULL GROUP BY 1, drone_id\n ORDER BY 1"
+          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id || ' eph' AS metric, avg(gps_eph) AS \"m\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts) AND gps_eph IS NOT NULL GROUP BY 1, drone_id\nUNION ALL\nSELECT $__timeGroupAlias(ts, '2s'), drone_id || ' epv' AS metric, avg(gps_epv) AS \"m\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts) AND gps_epv IS NOT NULL GROUP BY 1, drone_id\n ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -1998,7 +2051,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT drone_id AS \"โดรน\", CASE WHEN health_ok THEN 'OK' WHEN health_ok = false THEN 'FAULT' END AS \"สุขภาพ\",\n       coalesce(array_to_string(failsafe_flags, ', '), '-') AS \"flags (PX4 failsafe_flags)\"\n  FROM aq_drone_status(NULLIF('$mission', '')::uuid, interval '1 hour')"
+          "rawSql": "\nSELECT drone_id AS \"โดรน\", CASE WHEN health_ok THEN 'OK' WHEN health_ok = false THEN 'FAULT' END AS \"สุขภาพ\",\n       coalesce(array_to_string(failsafe_flags, ', '), '-') AS \"flags (PX4 failsafe_flags)\"\n  FROM aq_drone_status((SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1), interval '1 hour')"
         }
       ],
       "fieldConfig": {
@@ -2094,7 +2147,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "\nSELECT ts AS \"เวลา\", drone_id AS \"โดรน\", level AS \"ระดับ\", text AS \"ข้อความ\"\n  FROM events WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts)\n ORDER BY ts DESC LIMIT 200"
+          "rawSql": "\nSELECT ts AS \"เวลา\", drone_id AS \"โดรน\", level AS \"ระดับ\", text AS \"ข้อความ\"\n  FROM events WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts)\n ORDER BY ts DESC LIMIT 200"
         }
       ],
       "fieldConfig": {
@@ -2218,7 +2271,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, max(mission_seq + 1) AS \"waypoint\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(ts) AND mission_total > 0\n GROUP BY 1, drone_id ORDER BY 1"
+          "rawSql": "\nSELECT $__timeGroupAlias(ts, '2s'), drone_id AS metric, max(mission_seq + 1) AS \"waypoint\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(ts) AND mission_total > 0\n GROUP BY 1, drone_id ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -2320,7 +2373,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "\nSELECT $__timeGroupAlias(received_at, '10s'),\n       percentile_cont(0.5)  WITHIN GROUP (ORDER BY extract(epoch FROM received_at - coalesce(sent_at, ts)) * 1000) AS \"p50\",\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM received_at - coalesce(sent_at, ts)) * 1000) AS \"p95\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(received_at)\n GROUP BY 1 ORDER BY 1"
+          "rawSql": "\nSELECT $__timeGroupAlias(received_at, '10s'),\n       percentile_cont(0.5)  WITHIN GROUP (ORDER BY extract(epoch FROM received_at - coalesce(sent_at, ts)) * 1000) AS \"p50\",\n       percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM received_at - coalesce(sent_at, ts)) * 1000) AS \"p95\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(received_at)\n GROUP BY 1 ORDER BY 1"
         }
       ],
       "fieldConfig": {
@@ -2377,7 +2430,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "\nSELECT $__timeGroupAlias(received_at, '10s'), drone_id AS metric, count(*) / 10.0 AS \"Hz\"\n  FROM telemetry WHERE mission_id = NULLIF('$mission', '')::uuid AND $__timeFilter(received_at)\n GROUP BY 1, drone_id ORDER BY 1"
+          "rawSql": "\nSELECT $__timeGroupAlias(received_at, '10s'), drone_id AS metric, count(*) / 10.0 AS \"Hz\"\n  FROM telemetry WHERE mission_id = (SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id' ORDER BY last_ts DESC NULLS LAST LIMIT 1) AND $__timeFilter(received_at)\n GROUP BY 1, drone_id ORDER BY 1"
         }
       ],
       "fieldConfig": {

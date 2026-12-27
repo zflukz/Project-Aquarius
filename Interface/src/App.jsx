@@ -36,18 +36,24 @@ const FIELDS = [
   ["sweep", "Line spacing m", 5, 1, 50, 1],
   ["speed", "Speed m/s", 5, 1, 20, 0.5],
 ];
+// Coverage planner (Drone-Control/aquarius_control/planners): voronoi = default since v2.0.0
+const ALGOS = [
+  ["voronoi", "Voronoi + boustrophedon (default)"],
+  ["mcpp", "Grid MCPP (old)"],
+];
 
 export default function App() {
   const [points, setPoints] = useState([]);
   const [cursor, setCursor] = useState(null);
   const [settings, setSettings] = useState(Object.fromEntries(FIELDS.map(([k, , d]) => [k, d])));
+  const [algo, setAlgo] = useState(ALGOS[0][0]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [map, setMap] = useState(null);
   const ctl = useControl();
   const running = !!ctl.job?.running;
 
-  // Same format as before (points / center / area_m2) — what mcpp_mission.py --area-json reads.
+  // Same format as before (points / center / area_m2) — what coverage_mission.py --area-json reads.
   const area = useMemo(() => {
     const pts = points.map((p) => ({ lat: r7(p.lat), lng: r7(p.lng) }));
     const data = { points: pts };
@@ -73,7 +79,9 @@ export default function App() {
       setBusy(false);
     }
   };
-  const missionBody = () => ({ area, ...Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, Number(v)])) });
+  const missionBody = () => ({
+    area, algo, ...Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, Number(v)])),
+  });
 
   const loadFile = async (e) => {
     const file = e.target.files[0];
@@ -133,6 +141,12 @@ export default function App() {
                   onChange={(e) => setSettings((s) => ({ ...s, [k]: e.target.value }))} />
               </label>
             ))}
+            <label>
+              <span>Planner</span>
+              <select value={algo} onChange={(e) => setAlgo(e.target.value)}>
+                {ALGOS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+              </select>
+            </label>
           </div>
           <div className="row">
             <button onClick={() => send("preview", missionBody())} disabled={!canPlan}>Preview plan</button>

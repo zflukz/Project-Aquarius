@@ -13,7 +13,7 @@ a separate computer, later real drones.
 | :--- | :--- |
 | `docker/` | **everything Docker / simulator / infra** — see `docker/README.md` (incl. data pipeline); telemetry + camera plan: `docker/telemetry_plan.md`; MAVLink → MQTT → Grafana plan: `docker/communication_plan.md`; DB migrations `docker/db/`, `ingestion/`, `imagestream/`; **merge status / resume: `docker/merge_status.md`** |
 | `Data-Pipeline/` | pipeline code (was `data/`): `ros2_ws/src/aquarius_bridge` (ROS 2 → Kafka, built into the telemetry image), `schemas/` (A2 JSON schemas), `tools/` (checks, fake drones, DDS discovery server, native SITL), `results/` |
-| `Drone-Control/` | `flight_test.py`, `teleop_drone.py`, `mcpp_mission.py`, `mission_cli.py` (MAVSDK), `view_cam.py` (ROS 2 camera) |
+| `Drone-Control/` | entries `coverage_mission.py` (search flight; planner **voronoi** default / `mcpp`; `mcpp_mission.py` = alias), `mission_cli.py`, `control_api.py`, `flight_test.py`, `teleop_drone.py`, `view_cam.py`; modules in `aquarius_control/` (geo, area, planners, link, flight, control API); `algorithms/` = branch `algo` (Voronoi, boustrophedon, coverage grid); **versions + merge conflicts: `Drone-Control/CHANGELOG.md`** |
 | `WORKFLOW.md` | end-to-end user workflow (setup → fly → camera → roadmap) |
 | `AQUARIUS_CLI.md` | user guide for the `aquarius` command (`scripts/aquarius`): every command, option, example, troubleshooting |
 | `scripts/` | `aquarius` CLI (init / drones N / update / start mission LAT,LON / coverage / status / rtl / land); **native** (non-Docker) install / run / uninstall — same software + ports as the images |
@@ -1359,3 +1359,106 @@ learned the topics telemetry's gz nodes subscribe to; the Gazebo server in **px4
 Fix: same two lines in `compose.server.yml` px4-sim (hard-coded IPs like telemetry). Not tested (no VM access);
 risk: `GZ_IP` = tailscale0 (no multicast) could break px4-sim ↔ telemetry discovery on the VM → check camera 8083 /
 ground truth after the restart; fallback = drop `GZ_IP` from both, keep `GZ_RELAY`.
+
+## Change log — branch `algo` merged, Voronoi planner default, Drone-Control split into modules (2026-12-26)
+
+User: merge `algo`, update the control code, refactor into modules, base it on the new algorithm, write a new md
+with the version + important conflicts. Full details: **`Drone-Control/CHANGELOG.md`** (v2.0.0).
+- **Merge** `9344f89` (`--no-ff` of `origin/algo` `cf01040`): only new files (`Drone-Control/algorithms/`
+  voronoi / boustrophedon / coverage_grid, `swarm_mission.py`, `requirements.txt`) → no git conflicts. The
+  refactor below is **not committed**.
+- **Modules** `Drone-Control/aquarius_control/` (`__version__` 2.0.0): `geo`, `area`, `planners/` (`voronoi` =
+  default, adapter to `algorithms/`; `mcpp` = v1 code unchanged), `link` (mavsdk_grpc connect / exit_clean),
+  `flight` (PX4 mission), `control/` (API jobs / handlers / server). Entries: `coverage_mission.py` (new,
+  `--algo` / `PLANNER`), `mcpp_mission.py` (alias), `mission_cli.py`, `control_api.py` (thin).
+- **Voronoi planner:** Lloyd seeds → Voronoi cells clipped to the area → nearest drone per cell → boustrophedon
+  corners only (no 12 m densifying for PX4 missions). PLAN line has `"algo"`; end line `=== coverage flight
+  (<algo>) PASSED ===`.
+- Interface **Planner** select (API body `"algo"`, default voronoi); `aquarius start coverage --algo voronoi|mcpp`;
+  `requirements.txt` (mavsdk-grpc, shapely, numpy) used by the drone-control Dockerfile (pip layer before the COPY)
+  and `install_control_computer.sh` (also copies the two packages, installs requirements on `--update`);
+  `requirement.txt` deleted; uninstaller kills the new scripts. `AQUARIUS_CLI.md` updated.
+- **Fixed in `swarm_mission.py`** (algo's demo): `mavsdk` → `mavsdk_grpc`, `udp://localhost` → `udpin://0.0.0.0`,
+  gRPC port per drone, `asyncio.run(gather)` crash. Not fixed: offboard in each drone's local NED (offset spawn
+  points), sleep-based waypoints, 10 m altitude → not used by the stack. **Fixed v1 bug:** `mission_cli.py status /
+  rtl / land` hung without a drone (connect outside the timeout).
+- **Verified (no sim):** MCPP plans identical to v1 in 12 / 12 cases; voronoi footprint coverage 99.6–100 % (MCPP
+  96.4–99.6 %); API preview voronoi / mcpp / default / bad algo (400); connect timeouts exit 1 with no
+  `mavsdk_server` left; `npm run build`; `bash -n`. **Not tested:** a voronoi flight, the drone-control image build,
+  the installer (Docker Desktop stopped), the select in a browser.
+- **Found in algo's code (not changed, tell the algo team):** 12 Lloyd iterations → unbalanced cells (3 drones in
+  40 × 30: 43 / 29 / 28 %); boustrophedon adds one line too many (`ceil(h/step)+1` + float noise) → some paths
+  longer than MCPP's (180 m vs 75 m) despite better coverage. `CoverageMemoryGrid` fits P9, not wired in.
+- **Needed:** rebuild `drone-control` (old image has no `coverage_mission.py` → `aquarius start coverage` fails in
+  docker mode) + `interface`; WSL control `install_control_computer.sh --update`; first sim flight with voronoi.
+
+## Change log — Drone-Control v2.0.1: algo untouched + full Docker test run (2026-12-26)
+
+User: test every protocol that can run in Docker, update the version, don't change algo.
+- `Drone-Control/swarm_mission.py` **reverted** to the merged algo version (the 4 `--run` fixes of the entry above
+  are undone, listed as "reported only" in `Drone-Control/CHANGELOG.md`); `algorithms/` + `swarm_mission.py` =
+  `origin/algo` byte for byte. `requirements.txt` keeps `mavsdk-grpc`. `__version__` 2.0.0 → **2.0.1**.
+- **Docker test protocol T1–T13 all ✅** (table in `Drone-Control/CHANGELOG.md`): drone-control (shapely / numpy pip
+  layer, 370 s) + interface rebuilt as `docker.io/flukzzz/*:latest`; px4-sim = existing flukzzz image; 2 drones,
+  kmutt, headless, settings as shell env. CLI status; coverage **voronoi** (139 s) and **mcpp** (151 s) PASSED; goto
+  DONE; web API via nginx 8085: preview, **Start search mission** (voronoi polygon, 223 s, finished OK), **RTL** and
+  **Land** mid-mission (PX4 return / landing / disarmed for both), 400 / 415 / 409 refusals; no-drone timeouts;
+  native installer in fresh ubuntu:24.04; `swarm_mission.py --dry-run`. 0 leftover `mavsdk_server`.
+- Seen: CLI coverage without `--alt` flew **20 / 23 m** → the drone-control container's `ALT` (compose / `.env`),
+  code default 40 m — at KMUTT set `ALT=40` in `docker/.env` (user).
+- Not run: telemetry / MQTT / Kafka / Grafana (no images on this PC, code unchanged), camera, split mode, Planner
+  select clicked in a browser. Left running: px4-sim, drone-control (2.0.1), interface. Not committed.
+
+## Change log — Fleet dashboard shows the mission plan + mission tracking fix (2026-12-27)
+
+User: the Fleet map shows only the drones' track, not the plan from the algorithm.
+- **Cause:** nothing carried the plan. The planner only printed `PLAN` lines (web UI) and uploaded to PX4; the map
+  queried only `position`.
+- **`docker/telemetry/mavlink_mqtt.py`:** downloads the mission from PX4 over the existing telemetry link (read only,
+  MISSION_REQUEST_LIST / _INT / ACK, retries) when `total` or `mission_id` changes → new retained MQTT stream `plan`
+  `{path: "[[seq,lat,lon],...]", n}`. So it is what PX4 really flies (voronoi, mcpp, `goto`, QGC) and needs no new port
+  in split mode. pymavlink in the image does not know `MISSION_CURRENT.mission_id` → read from the raw payload.
+- **Tracking bug fixed:** `mission` was sent only on change and not retained → progress was lost when Telegraf / the DB
+  was not listening at that moment (seen: no `mission` table). Now 1 Hz + on change, retained.
+- **Compose local + server:** telegraf `json_string_fields` + `path` → table `plan`.
+- **Fleet dashboard map:** layers Plan (white dotted line) + Plan waypoints (squares in the drone colour, tooltip
+  passed / to fly) under the track. `view.zoom` 18 → 19: with view "fit" it is the zoom limit of the auto-fit.
+- **Verified** (px4-sim, 2 drones, kmutt; isolated mosquitto / telegraf / TimescaleDB / Grafana with empty volumes, bridge
+  script mounted into the telemetry image): voronoi 40x30 (8 + 8 points) and mcpp 60x50 (21 + 22 points) flights PASSED,
+  plan replaced within seconds of the upload, screenshots with the rebuilt Grafana image.
+- **Deployed locally (same day):** `telemetry` rebuilt with `PX4_REF=f364b94f088165ebdc324e7edfae14767beb5bad` = PX4 in the
+  local px4-sim (old image had px4_msgs of `0bd95058`), passed as shell env; full `down` + `up` with the pipeline profile;
+  voronoi 60x50 flight, 12 + 12 points in table `plan`.
+- **Not done:** images not pushed, `compose.server.yml` only `config -q`, VM. Deploy there: push / pull
+  `telemetry` + `grafana`, **force-recreate `telegraf`** (compose may not notice a changed inline config), then full
+  `down` + `up` (not telemetry alone, PX4 segfault). Mission monitor: next entry. "Mission progress" counts PX4 items (8 waypoints = 17 items), not waypoints.
+
+## Change log — Mission monitor: planned path + coverage of real flights (2026-12-27)
+
+- **`docker/db/migrations/0012_planned_paths_from_px4.sql`:** `aq_sync_plans()` copies each new row of the Telegraf table
+  `plan` (read back from PX4, entry above) to `flight_paths` (kind planned, next version) of the drone's current mission
+  and makes `search_area` + grid from the paths of that flight (lines widened by the line spacing, gaps closed; regions far
+  apart → convex hull). The drawn polygon never reaches the DB, so **coverage = flown / area of the plan**. New column
+  `search_area.flown_from` = plan upload time: every flight starts at 0 % (one `mission_id` spans several flights).
+  An area made by `aq_create_search_area()` wins, then no automatic one.
+- **Ingestion** calls it every `PLAN_SYNC_S` (code default 2 s, 0 = off, not in compose); an error is only logged.
+  No new Kafka topic / schema.
+- **Dashboard** (`build_dashboards.py`): plan = white line + waypoint squares, zoom limit 16 → 19, flown track 1 point / s,
+  covered cells green (needs a hex colour, the name "green" was drawn transparent), **swath default 70 → 0** (70 m on a
+  60 x 50 m area = 100 % almost at once).
+- **Verified:** new `db/tests/phase_plan_test.sql` (10 checks), phase C / D tests, 31 dashboard queries, 15 ingestion
+  tests; deployed locally (db-migrate, ingestion, grafana; px4-sim / telemetry untouched); 2-drone voronoi flight 60x50:
+  0.5 → 98.5 %, screenshots.
+- **Limits:** needs the MQTT path (`TELEMETRY_PATH=mqtt|both` with the pipeline profile); not with `kafka` only. Not pushed.
+- `db-migrate` warns that 0009 / 0010 changed: only CRLF vs LF, harmless.
+- Seen: the local stack runs `PX4_GZ_WORLD=baylands` (value from the user's `.env`), not kmutt.
+
+## Change log — Mission monitor empty except the camera: old mission pinned in the URL (2026-12-27)
+
+- **Not a pipeline fault:** uXRCE → bridge (200 msgs / 10 s, kafka errors 0) → ingestion → `telemetry` was live, 0 rejects.
+  The browser URL still had `var-mission=60188ecf…` (27 Nov). Every telemetry start makes a new mission, and all panels
+  except the camera filter on the picked one.
+- **Fix** (`docker/grafana/build_dashboards.py`): new default option **"ล่าสุด (สด)"** (`latest` = mission with the newest
+  data, looked up on every refresh); old missions still selectable. Variables renamed `mission` → `mission_id`, `swath` →
+  `swath_m`, so old URLs are ignored; `Data-Pipeline/tools/dashboard_sql.py` accepts `latest`.
+- Verified: 31 queries OK with `latest` and with no mission; the user's old URL opened in the rebuilt image → panels filled.

@@ -202,7 +202,7 @@ Bandwidth at 10 drones: telemetry ~30 KB/s; images 2 fps × 30–165 KB ≈ 0.6�
 ## Dashboards (Grafana)
 
 - **Fleet telemetry** (`aquarius.json`, uid `aquarius-fleet`): link / armed / mode / battery / altitude / satellites
-  per drone, satellite map with track, camera (`var-cam`), altitude / speed / climb, mode timeline, mission waypoint,
+  per drone, satellite map with track and mission plan (white line + squares = waypoints read back from PX4), camera (`var-cam`), altitude / speed / climb, mode timeline, mission waypoint,
   battery, GPS, sensors, events, roll / pitch. Telegraf turns MQTT `aquarius/<fleet>/drone/<i>/<stream>` into one
   hypertable per stream (1-day chunks, `TSDB_RETENTION`).
 - **Mission monitor** (`mission.json`, uid `aquarius-mission`): see the pipeline section.

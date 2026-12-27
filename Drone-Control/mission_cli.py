@@ -6,7 +6,7 @@ mission_cli.py — one-shot drone commands for the `aquarius` CLI (scripts/aquar
   python3 mission_cli.py rtl | land                                 # return to launch / land now
 
 Points: "LAT,LON" (also "{LAT,LON}" or "LAT, LON"), flown in order at --alt, then RTL.
-The mission is uploaded to PX4, so QGroundControl shows it. Takeoff / mission / RTL: mcpp_mission.fly().
+The mission is uploaded to PX4, so QGroundControl shows it. Takeoff / mission / RTL: aquarius_control.flight.fly().
 
 Env / args (args win):
   DRONE_ID     drone to command (udp 14540 + DRONE_ID)       default 0
@@ -15,12 +15,13 @@ Env / args (args win):
   MAX_DIST     refuse points further than this from home (m) default 1000
 """
 import argparse
-import asyncio
 import math
 import os
 import re
 
-from mcpp_mission import SYSTEMS, connect, exit_clean, fly, latlon_to_ne
+from aquarius_control.flight import fly
+from aquarius_control.geo import latlon_to_ne
+from aquarius_control.link import address, connect, exit_clean, first, simple_connect
 
 POINT = re.compile(r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)")
 
@@ -33,10 +34,6 @@ def parse_points(tokens):
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             raise SystemExit(f"invalid point {lat},{lon} (LAT,LON order?)")
     return points
-
-
-def address(drone_id):
-    return os.environ.get("MAVLINK_URL") or f"udpin://0.0.0.0:{14540 + drone_id}"
 
 
 async def goto(args):
@@ -52,30 +49,6 @@ async def goto(args):
                              "wrong point? raise --max-dist if intended")
     await fly(args.drone_id, drone, points, args.alt, args.speed)
     print("=== MISSION DONE ===")
-
-
-async def simple_connect(drone_id, timeout):
-    from mavsdk_grpc import System
-    drone = System(port=50051 + drone_id)
-    SYSTEMS.append(drone)
-    await drone.connect(system_address=address(drone_id))
-
-    async def ready():
-        async for state in drone.core.connection_state():
-            if state.is_connected:
-                return
-    await asyncio.wait_for(ready(), timeout)
-    return drone
-
-
-async def first(stream, timeout=5):
-    async def get():
-        async for value in stream:
-            return value
-    try:
-        return await asyncio.wait_for(get(), timeout)
-    except asyncio.TimeoutError:
-        return None
 
 
 async def status(args):

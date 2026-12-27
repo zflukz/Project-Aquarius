@@ -22,8 +22,10 @@ RUN curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
         ros-jazzy-cv-bridge \
     && rm -rf /var/lib/apt/lists/*
 
+# deps first (cached across script changes): mavsdk-grpc (NOT "mavsdk") + shapely / numpy (voronoi planner)
+COPY Drone-Control/requirements.txt /tmp/requirements.txt
+RUN pip3 install -r /tmp/requirements.txt --break-system-packages
 COPY Drone-Control/ /drone-control/
-RUN pip3 install mavsdk-grpc --break-system-packages
 
 WORKDIR /drone-control
 

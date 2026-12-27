@@ -6,7 +6,7 @@ set -e
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo ">>> [1/3] Stop running drone scripts"
-for s in teleop_drone.py flight_test.py mcpp_mission.py view_cam.py; do
+for s in teleop_drone.py flight_test.py mcpp_mission.py coverage_mission.py swarm_mission.py control_api.py view_cam.py; do
     pkill -f "$s" 2>/dev/null || true
 done
 # leftover MAVSDK servers keep udp 14540+ busy (see CLAUDE.md gotchas)

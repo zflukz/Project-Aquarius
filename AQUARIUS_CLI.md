@@ -40,7 +40,7 @@ Without installing, run `bash scripts/aquarius ...` from the repo.
 | `aquarius pipeline [up\|down\|on\|off]` | data pipeline: Gazebo drones → Kafka → TimescaleDB → Grafana *Mission monitor* (no argument = status) |
 | `aquarius path [mqtt\|kafka\|both]` | which telemetry stack feeds Grafana (MAVLink → MQTT, uXRCE → Kafka, or both); restarts px4-sim + telemetry (no argument = show) |
 | `aquarius start mission LAT,LON [LAT,LON ...]` | fly to the points in order, then return home and land |
-| `aquarius start coverage [LAT,LON]` | MCPP coverage flight (lawnmower path) over an area centred on the point |
+| `aquarius start coverage [LAT,LON]` | coverage flight (Voronoi split + lawnmower path; `--algo mcpp` = old grid MCPP) over an area centred on the point |
 | `aquarius status` | containers, then armed / flight mode / battery / position / GPS of a drone |
 | `aquarius rtl` (= `aquarius stop`) | return to launch now |
 | `aquarius land` | land where it is now |
@@ -60,6 +60,7 @@ Without installing, run `bash scripts/aquarius ...` from the repo.
 | `--detach`, `-d` | start | – | start and return immediately, don't follow the log |
 | `--size WxH` | start coverage | `80x60` | area width (east-west) x height (north-south) in metres |
 | `--sweep M` | start coverage | `5` | distance between flight lines (camera footprint) |
+| `--algo voronoi\|mcpp` | start coverage | `voronoi` | coverage planner (`Drone-Control/CHANGELOG.md`) |
 | `--drones N`, `-n N` | init, start coverage | `1` | `init`: number of simulated drones; `coverage`: drones sharing the area |
 | `--camera` | init | – | drones with a downward camera (`gz_x500_mono_cam_down`) |
 | `--world W` | init | `kmutt` | Gazebo world (`baylands` = PX4 park, `default` = flat and light) |
@@ -232,11 +233,13 @@ aquarius start coverage                                   # 80 x 60 m around dro
 aquarius start coverage 13.6509,100.4939 --size 40x30    # area centred on a point
 aquarius start coverage 13.6509,100.4939 --drones 2      # two drones split the area (init --drones 2 first)
 aquarius start coverage --size 60x40 --sweep 8 --alt 25   # wider line spacing, higher
+aquarius start coverage --drones 2 --algo mcpp            # old grid MCPP planner instead of Voronoi
 ```
 
-The MCPP planner (`Drone-Control/mcpp_mission.py`) splits the area between the drones and builds a lawnmower path for
-each. It uploads one mission per drone and flies them all at once. Each drone flies 3 m higher than the previous one,
-then all return home. The log ends with `=== MCPP coverage flight PASSED ===`.
+The planner (`Drone-Control/coverage_mission.py`, default **voronoi** since v2.0.0: balanced Voronoi cells +
+boustrophedon lawnmower; `--algo mcpp` = the grid MCPP of v1) splits the area between the drones and builds a lawnmower
+path for each. It uploads one mission per drone and flies them all at once. Each drone flies 3 m higher than the
+previous one, then all return home. The log ends with `=== coverage flight (voronoi) PASSED ===`.
 
 To see the plan without flying (no simulator needed):
 
@@ -278,8 +281,8 @@ aquarius status --drone 1    # another drone
 | Scripts | `/drone-control/*.py` inside the image (rebuild after editing `Drone-Control/`) | `Drone-Control/*.py` from the repo |
 | Logs / pid | `/tmp/aquarius-<job>-<drone>.{log,pid}` in the container | same paths on this computer |
 
-Scripts used: `Drone-Control/mission_cli.py` (`goto`, `status`, `rtl`, `land`) and `Drone-Control/mcpp_mission.py`
-(coverage). Both can also be run directly, e.g. `python3 mission_cli.py goto 13.6510,100.4940`.
+Scripts used: `Drone-Control/mission_cli.py` (`goto`, `status`, `rtl`, `land`) and `Drone-Control/coverage_mission.py`
+(coverage; `mcpp_mission.py` is an alias). Both can also be run directly, e.g. `python3 mission_cli.py goto 13.6510,100.4940`.
 
 Env vars: `DRONE_ID` (default drone), `AQUARIUS_DOCKER_DIR` (folder with the compose files and `.env`, default
 `<repo>/docker`, or the current folder on a VM without the repo), `AQUARIUS_BRANCH` (`update` without git).

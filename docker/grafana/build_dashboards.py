@@ -16,8 +16,11 @@ import os
 
 DS = {"type": "grafana-postgresql-datasource", "uid": "aquarius-tsdb"}
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboards")
-# NULLIF: with no mission yet the variable is '' -> ''::uuid was an SQL error on every panel; NULL -> 0 / empty
-M = "NULLIF('$mission', '')::uuid"
+# 'latest' (default) = the mission with the newest data, looked up on every refresh: each restart of telemetry starts a
+# new mission, and a picked id stays in the browser's URL -> every panel except the camera stayed empty (2026-12-27).
+# No mission at all -> NULL -> 0 / empty panels. (Variable was "mission"; renamed so old URLs don't pin an old one.)
+M = ("(SELECT mission_id FROM missions WHERE '$mission_id' = 'latest' OR mission_id::text = '$mission_id'"
+     " ORDER BY last_ts DESC NULLS LAST LIMIT 1)")
 NO_DATA = "ยังไม่มีข้อมูล"   # shown instead of Grafana's "No data"
 
 
@@ -131,11 +134,11 @@ def mission_dashboard():
     P.append(row("ภาพรวมภารกิจ", y)); y += 1
     P.append(stat("Coverage", f"""
 SELECT c.coverage_pct
-  FROM search_area a, aq_coverage(a.area_id, 'flown', $swath) c
+  FROM search_area a, aq_coverage(a.area_id, 'flown', $swath_m) c
  WHERE a.area_id = aq_current_area({M})""", 0, y, 5, unit="percent", decimals=1,
         steps=thresholds((None, "orange"), (50, "yellow"), (90, "green")), no_value="ยังไม่พร้อม",
-        description="พื้นที่ที่แนวบินจริงผ่าน / พื้นที่ค้นหา (C4, aq_coverage) · ความกว้างกล้องตั้งที่ตัวแปร swath"
-                    " · \"ยังไม่พร้อม\" = ภารกิจนี้ยังไม่มีพื้นที่ค้นหา (search_area)"))
+        description="พื้นที่ที่แนวบินจริงผ่าน / พื้นที่ค้นหา (C4, aq_coverage) · ความกว้างกล้องตั้งที่ตัวแปร swath_m"
+                    " · \"ยังไม่พร้อม\" = ภารกิจนี้ยังไม่มีแผนบิน (search_area สร้างจากแผนที่อยู่ใน PX4)"))
     P.append(stat("ผู้ประสบภัยที่พบ", f"""
 SELECT count(*) FROM persons WHERE mission_id = {M} AND status <> 'rejected'""", 5, y, 5,
         steps=thresholds((None, "text"), (1, "red")),
@@ -157,20 +160,32 @@ SELECT count(*) FROM ingest_rejects WHERE received_at > now() - interval '1 hour
     P.append(row("แผนที่และสถานะโดรน", y)); y += 1
     map_targets = [
         target(f"""
-SELECT lat, lon, CASE WHEN covered THEN 1 ELSE 0 END AS covered, cell_row AS "แถว", cell_col AS "คอลัมน์"
-  FROM aq_cell_coverage(aq_current_area({M}), $swath)""", "A"),
+SELECT lat, lon, CASE WHEN covered THEN 'ค้นแล้ว' ELSE 'ยังไม่ค้น' END AS covered, cell_row AS "แถว", cell_col AS "คอลัมน์"
+  FROM aq_cell_coverage(aq_current_area({M}), $swath_m)""", "A"),
         target(f"""
 SELECT ST_Y(p.geom) AS lat, ST_X(p.geom) AS lon, fp.drone_id
-  FROM flight_paths fp,
-       LATERAL ST_DumpPoints(ST_Segmentize(fp.geom::geography, 10)::geometry) p
+  FROM flight_paths fp
+  LEFT JOIN search_area a ON a.area_id = aq_current_area({M}),
+       -- a dot every 2 m, further apart on long plans
+       LATERAL ST_DumpPoints(ST_Segmentize(fp.geom::geography, greatest(2, ST_Length(fp.geom::geography) / 600))::geometry) p
  WHERE fp.mission_id = {M} AND fp.kind = 'planned'
+   AND (a.flown_from IS NULL OR fp.created_at >= a.flown_from)
    AND fp.version = (SELECT max(version) FROM flight_paths q
                       WHERE q.mission_id = fp.mission_id AND q.drone_id = fp.drone_id AND q.kind = 'planned')""", "B"),
         target(f"""
-SELECT DISTINCT ON (drone_id, time_bucket('2 seconds', ts)) lat, lon, drone_id
+SELECT ST_Y(p.geom) AS lat, ST_X(p.geom) AS lon, fp.drone_id, p.path[1] AS "จุดที่"
+  FROM flight_paths fp
+  LEFT JOIN search_area a ON a.area_id = aq_current_area({M}),
+       LATERAL ST_DumpPoints(fp.geom) p
+ WHERE fp.mission_id = {M} AND fp.kind = 'planned'
+   AND (a.flown_from IS NULL OR fp.created_at >= a.flown_from)
+   AND fp.version = (SELECT max(version) FROM flight_paths q
+                      WHERE q.mission_id = fp.mission_id AND q.drone_id = fp.drone_id AND q.kind = 'planned')""", "G"),
+        target(f"""
+SELECT DISTINCT ON (drone_id, time_bucket('1 second', ts)) lat, lon, drone_id
   FROM telemetry
  WHERE mission_id = {M} AND $__timeFilter(ts) AND (alt_rel IS NULL OR alt_rel >= 2)
- ORDER BY drone_id, time_bucket('2 seconds', ts), ts""", "C"),
+ ORDER BY drone_id, time_bucket('1 second', ts), ts""", "C"),
         target(f"""
 SELECT drone_id, lat, lon, round(battery_pct) AS "แบต %", nav_state AS "โหมด"
   FROM aq_drone_status({M}, interval '1 hour')""", "D"),
@@ -181,22 +196,23 @@ SELECT lat, lon, n_detections AS "ตรวจพบ", round(max_conf::numeric, 
 SELECT lat, lon, label FROM ground_truth_persons WHERE mission_id = {M}""", "F"),
     ]
     layers = [
-        markers("กริด (เขียว = ค้นแล้ว)", "A", 7, "#8e8e8e", "square", 0.45, color_field="covered"),
-        markers("แนวบินตามแผน", "B", 2, "#b0b0b0", "circle", 0.6),
+        markers("กริด (เขียว = ค้นแล้ว)", "A", 6, "#8e8e8e", "square", 0.6, color_field="covered"),
+        markers("แนวบินตามแผน", "B", 1.5, "#ffffff", "circle", 0.9),
+        markers("จุดบินตามแผน", "G", 5, "blue", "square", 0.8, color_field="drone_id"),
         markers("แนวบินจริง", "C", 3, "blue", "circle", 0.9, color_field="drone_id"),
         markers("ตำแหน่งจริงของคน (ground truth)", "F", 9, "#5794f2", "circle", 0.5),
         markers("ผู้ประสบภัย", "E", 12, "red", "triangle", 1.0, text="ตรวจพบ"),
         markers("โดรน", "D", 14, "blue", "circle", 1.0, text="drone_id", color_field="drone_id"),
     ]
     P.append(panel("geomap", "แผนที่ภารกิจ", 0, y, 14, 18, map_targets,
-                   "กริดเปลี่ยนเป็นสีเขียวเมื่อแนวบินจริงผ่าน (D2) · จุดเทา = แนวบินตามแผน mCPP · "
+                   "กริดเปลี่ยนเป็นสีเขียวเมื่อแนวบินจริงผ่าน (D2) · เส้นขาว + สี่เหลี่ยม = แนวบินตามแผนที่อ่านกลับจาก PX4 · "
                    "สามเหลี่ยมแดง = หมุดผู้ประสบภัย ตัวเลข = จำนวนครั้งที่ตรวจพบ · วงกลมฟ้า = ตำแหน่งจริง (demo/F3)",
                    fieldConfig={"defaults": {"color": {"mode": "palette-classic-by-name"}},
                                 "overrides": [override("drone_id", {"mappings": DRONE_COLORS}),
-                                              override("covered", {
-                                    "color": {"mode": "thresholds"},
-                                    "thresholds": thresholds((None, "#8e8e8e"), (1, "green"))})]},
-                   options={"view": {"id": "fit", "lat": 0, "lon": 0, "zoom": 16, "allLayers": True,
+                                              override("covered", {"mappings": [{"type": "value", "options": {
+                                    "ค้นแล้ว": {"color": "#00c853", "index": 0},
+                                    "ยังไม่ค้น": {"color": "#8e8e8e", "index": 1}}}]})]},
+                   options={"view": {"id": "fit", "lat": 0, "lon": 0, "zoom": 19, "allLayers": True,
                                      "padding": 10, "maxZoom": 19},
                             "controls": {"showZoom": True, "mouseWheelZoom": True, "showAttribution": True,
                                          "showScale": True, "showMeasure": True},
@@ -349,15 +365,16 @@ SELECT $__timeGroupAlias(received_at, '10s'), drone_id AS metric, count(*) / 10.
         "ควรเป็น ~10 Hz ต่อลำ (A2) · ต่ำกว่านั้น = ข้อมูลหายระหว่างทาง (D3 loss rate)", 0))
 
     variables = [
-        {"name": "mission", "label": "ภารกิจ", "type": "query", "datasource": DS,
-         "query": "SELECT mission_id::text AS __value, coalesce(name, left(mission_id::text, 8)) || ' · ' || "
-                  "coalesce(to_char(last_ts AT TIME ZONE 'Asia/Bangkok', 'DD Mon HH24:MI'), 'no data') AS __text "
-                  "FROM missions ORDER BY last_ts DESC NULLS LAST LIMIT 50",
-         "refresh": 2, "sort": 0, "includeAll": False, "multi": False, "current": {}, "options": [],
+        {"name": "mission_id", "label": "ภารกิจ", "type": "query", "datasource": DS,
+         "query": "SELECT 'latest' AS __value, 'ล่าสุด (สด)' AS __text UNION ALL (SELECT mission_id::text, coalesce(name, left(mission_id::text, 8)) || ' · ' || "
+                  "coalesce(to_char(last_ts AT TIME ZONE 'Asia/Bangkok', 'DD Mon HH24:MI'), 'no data') "
+                  "FROM missions ORDER BY last_ts DESC NULLS LAST LIMIT 50)",
+         "refresh": 2, "sort": 0, "includeAll": False, "multi": False,
+         "current": {"text": "ล่าสุด (สด)", "value": "latest"}, "options": [],
          "hide": 0},
-        {"name": "swath", "label": "ความกว้างกล้อง (m)", "type": "custom", "query": "0,30,70",
-         "current": {"text": "70", "value": "70"}, "options": [], "hide": 0, "includeAll": False, "multi": False,
-         "description": "0 = นับช่องที่เส้นบินผ่าน (C4) · 70 = ภาพกว้างจริงที่ความสูง 30 m (HFOV 100°)"},
+        {"name": "swath_m", "label": "ความกว้างกล้อง (m)", "type": "custom", "query": "0,30,70",
+         "current": {"text": "0", "value": "0"}, "options": [], "hide": 0, "includeAll": False, "multi": False,
+         "description": "0 = นับช่องที่เส้นบินผ่าน (C4, ค่าเริ่มต้น) · 70 = ภาพกว้างจริงที่ความสูง 30 m (HFOV 100°)"},
         {"name": "stream_url", "label": "ที่อยู่กล้อง", "type": "textbox", "query": "http://localhost:8090",
          "current": {"text": "http://localhost:8090", "value": "http://localhost:8090"}, "options": [],
          "hide": 0, "description": "เครื่องอื่นให้ใส่ IP ของ ground station เช่น http://192.168.1.10:8090"},

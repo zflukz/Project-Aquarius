@@ -4,7 +4,7 @@ import { CircleMarker, Polyline, Tooltip } from "react-leaflet";
 export const COLORS = ["#1e88e5", "#fdd835", "#43a047", "#8e24aa", "#fb8c00", "#00acc1", "#6d4c41", "#d81b60", "#7cb342", "#3949ab"];
 export const color = (i) => COLORS[Number(i) % COLORS.length];
 
-// Planned MCPP path per drone (from the PLAN lines of mcpp_mission.py) + each drone's home.
+// Planned coverage path per drone (from the PLAN lines of coverage_mission.py) + each drone's home.
 export default function MapOverlays({ plan, planKind, drones }) {
   return (
     <>

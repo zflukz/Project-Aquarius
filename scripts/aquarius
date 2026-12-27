@@ -11,7 +11,7 @@
 #   aquarius path [mqtt|kafka|both]      which telemetry stack feeds Grafana (compare them: "Path compare"
 #                                        dashboard, docker/bench_paths.sh); restarts px4-sim + telemetry
 #   aquarius start mission LAT,LON [LAT,LON ...] [--drone N] [--alt M] [--speed V] [--max-dist M] [--detach]
-#   aquarius start coverage [LAT,LON] [--size WxH] [--drones N] [--sweep M] [--alt M] [--detach]
+#   aquarius start coverage [LAT,LON] [--size WxH] [--drones N] [--sweep M] [--alt M] [--algo voronoi|mcpp] [--detach]
 #   aquarius status [--drone N]          containers + armed / mode / battery / position
 #   aquarius rtl | land [--drone N]      return to launch / land now (stops a running mission script first)
 #   aquarius stop [--drone N]            = rtl
@@ -57,7 +57,7 @@ running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$1"; }
 use_docker() { running drone-control; }
 
 # --- options shared by the commands
-DRONE=${DRONE_ID:-0}; ALT=; SPEED=; MAXDIST=; DETACH=; SIZE=; SWEEP=; NDRONES=
+DRONE=${DRONE_ID:-0}; ALT=; SPEED=; MAXDIST=; DETACH=; SIZE=; SWEEP=; NDRONES=; ALGO=
 MODE=; WORLD=; CAMERA=; HEADLESS=; CONTROL_IP=; BUILD=; NOFILES=; PIPELINE=
 ARGS=()
 parse_opts() {
@@ -69,6 +69,7 @@ parse_opts() {
             --max-dist)     MAXDIST=$2; shift ;;
             --size)         SIZE=$2; shift ;;
             --sweep)        SWEEP=$2; shift ;;
+            --algo)         ALGO=$2; shift ;;
             --drones|-n)    NDRONES=$2; shift ;;
             --world)        WORLD=$2; shift ;;
             --control-host) CONTROL_IP=$2; shift ;;
@@ -134,7 +135,7 @@ run_bg() {   # job script args... — start in the background, then follow the l
     [ -n "$DETACH" ] && return
     echo "    following the log — Ctrl+C stops following only, the drone keeps flying"
     follow "$job"
-    # mission_cli.py ends with "=== MISSION DONE ===", mcpp_mission.py with "=== MCPP ... PASSED ==="
+    # mission_cli.py ends with "=== MISSION DONE ===", coverage_mission.py with "=== coverage flight (…) PASSED ==="
     if use_docker; then docker exec drone-control grep -qE "=== .*(DONE|PASSED) ===" "$log"
     else grep -qE "=== .*(DONE|PASSED) ===" "$log"; fi || die "$job did not finish — see the log above (aquarius status)"
 }
@@ -458,7 +459,12 @@ cmd_start() {
             [ ${#ARGS[@]} -ge 2 ] || die "usage: aquarius start mission LAT,LON [LAT,LON ...]"
             run_bg mission mission_cli.py goto "${ARGS[@]:1}" ;;
         coverage)
-            local a=(mcpp_mission.py --drone-id "$DRONE" -n "${NDRONES:-1}")
+            # planner: voronoi (default, v2.0.0) or mcpp (old grid MCPP)
+            local a=(coverage_mission.py --drone-id "$DRONE" -n "${NDRONES:-1}")
+            if [ -n "$ALGO" ]; then
+                [[ "$ALGO" =~ ^(voronoi|mcpp)$ ]] || die "--algo must be voronoi or mcpp"
+                a+=(--algo "$ALGO")
+            fi
             [ -n "${ARGS[1]}" ] && a+=(--center "${ARGS[1]}")
             if [ -n "$SIZE" ]; then
                 [[ "$SIZE" =~ ^[0-9.]+x[0-9.]+$ ]] || die "--size must be WxH in metres, e.g. 40x30"

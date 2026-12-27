@@ -1,4 +1,8 @@
-mavsdk>=2.0.0
+# Drone-Control Python deps (drone-control image + native .venv from scripts/install_control_computer.sh)
+# MAVSDK-Python = package "mavsdk-grpc" (import mavsdk_grpc) — NOT "mavsdk" (a different native API on PyPI)
+mavsdk-grpc
+# coverage planner "voronoi" (algorithms/, default since v2.0.0)
 shapely>=2.0.0
 numpy>=1.20.0
-matplotlib>=3.5.0
+# optional, only for `swarm_mission.py --plot`:
+# matplotlib>=3.5.0

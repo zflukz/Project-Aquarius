@@ -138,7 +138,8 @@ aquarius/<fleet>/drone/<i>/<stream>          fleet = sim | real, i = drone index
 | `battery` | `pct`, `voltage`, `current` | BATTERY_STATUS, SYS_STATUS | 1 Hz | 0 / retained |
 | `gps` | `fix_type`, `sats`, `eph`, `epv` | GPS_RAW_INT | 1 Hz | 0 |
 | `health` | `gyro_ok`, `accel_ok`, `mag_ok`, `gps_ok`, `home_ok`, … | SYS_STATUS sensor bits | 1 Hz | 0 |
-| `mission` | `seq`, `total` | MISSION_CURRENT | on change | 1 |
+| `mission` | `seq`, `total` | MISSION_CURRENT | 1 Hz + on change | 1 / retained |
+| `plan` | `path` (JSON text `[[seq, lat, lon], …]`), `n` | mission download from PX4 (MISSION_REQUEST_LIST / _INT, read only) | new mission | 1 / retained |
 | `event` | `severity`, `text` | STATUSTEXT | on message | 1 |
 | `ground_truth` (sim) | `x`, `y`, `z` (ENU m), `qx..qw` | `/uav_i/gz/ground_truth` via `ros_mqtt.py` | 5 Hz | 0 |
 

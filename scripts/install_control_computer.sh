@@ -3,7 +3,8 @@
 #
 # Installs a standalone copy, so the control computer / WSL does not need the whole repo:
 #   <AQUARIUS_HOME>/aquarius                    CLI (linked to ~/.local/bin/aquarius)
-#   <AQUARIUS_HOME>/Drone-Control/*.py + .venv  mission scripts + Python env (mavsdk-grpc)
+#   <AQUARIUS_HOME>/Drone-Control/*.py + .venv  mission scripts + Python env (requirements.txt)
+#   <AQUARIUS_HOME>/Drone-Control/{aquarius_control,algorithms}/   shared modules + coverage algorithms (v2.0.0)
 # AQUARIUS_HOME defaults to ~/aquarius-control. Same scripts as docker/drone-control/Dockerfile.
 #
 # Usage (from any copy of the repo, e.g. the Windows checkout inside WSL):
@@ -34,7 +35,8 @@ while [ $# -gt 0 ]; do
 done
 CTRL_DIR=$AQUARIUS_HOME/Drone-Control
 
-for f in Drone-Control/mcpp_mission.py Drone-Control/mission_cli.py scripts/aquarius; do
+for f in Drone-Control/coverage_mission.py Drone-Control/mission_cli.py Drone-Control/requirements.txt \
+         Drone-Control/aquarius_control/__init__.py Drone-Control/algorithms/__init__.py scripts/aquarius; do
     [ -f "$SRC_DIR/$f" ] || { echo "ERROR: $SRC_DIR/$f not found — run this script from the repo's scripts/ folder"; exit 1; }
 done
 case "$AQUARIUS_HOME" in /mnt/[a-z]/*)
@@ -66,22 +68,31 @@ fi
 
 echo ">>> [2/4] copy scripts $SRC_DIR -> $AQUARIUS_HOME"
 mkdir -p "$CTRL_DIR"
-cp "$SRC_DIR"/Drone-Control/*.py "$CTRL_DIR/"
+cp "$SRC_DIR"/Drone-Control/*.py "$SRC_DIR/Drone-Control/requirements.txt" "$CTRL_DIR/"
+# packages (v2.0.0): shared modules + coverage algorithms; replaced as a whole (no stale modules left)
+for pkg in aquarius_control algorithms; do
+    rm -rf "${CTRL_DIR:?}/$pkg"
+    cp -r "$SRC_DIR/Drone-Control/$pkg" "$CTRL_DIR/$pkg"
+    find "$CTRL_DIR/$pkg" -name __pycache__ -prune -exec rm -rf {} +
+done
 cp "$SRC_DIR/scripts/aquarius" "$AQUARIUS_HOME/aquarius"
 # a Windows checkout has CRLF line endings (core.autocrlf) -> "bad interpreter" / syntax errors in Linux
-sed -i 's/\r$//' "$AQUARIUS_HOME/aquarius" "$CTRL_DIR"/*.py
+find "$CTRL_DIR" -path "$CTRL_DIR/.venv" -prune -o \( -name '*.py' -o -name '*.txt' \) -type f -print0 \
+    | xargs -0 sed -i 's/\r$//'
+sed -i 's/\r$//' "$AQUARIUS_HOME/aquarius"
 chmod +x "$AQUARIUS_HOME/aquarius" "$CTRL_DIR"/*.py
-echo "    $(ls "$CTRL_DIR"/*.py | wc -l) scripts + aquarius"
+echo "    $(ls "$CTRL_DIR"/*.py | wc -l) scripts + aquarius_control/ + algorithms/ + aquarius"
 
 echo ">>> [3/4] Python environment ($CTRL_DIR/.venv)"
 if [ -x "$CTRL_DIR/.venv/bin/python" ] && [ -n "$UPDATE" ]; then
     echo "    kept (exists)"
 else
     python3 -m venv --system-site-packages "$CTRL_DIR/.venv"
-    # scripts import mavsdk_grpc — the plain "mavsdk" package is now a different (native) API
-    "$CTRL_DIR/.venv/bin/pip" install -q mavsdk-grpc
 fi
-"$CTRL_DIR/.venv/bin/python" -c "import mavsdk_grpc" || { echo "ERROR: mavsdk_grpc not importable"; exit 1; }
+# also on --update: v2.0.0 added shapely + numpy (voronoi planner). mavsdk-grpc, NOT the PyPI "mavsdk".
+"$CTRL_DIR/.venv/bin/pip" install -q -r "$CTRL_DIR/requirements.txt"
+"$CTRL_DIR/.venv/bin/python" -c "import mavsdk_grpc, shapely, numpy" \
+    || { echo "ERROR: mavsdk_grpc / shapely / numpy not importable"; exit 1; }
 
 echo ">>> [4/4] aquarius command"
 mkdir -p "$HOME/.local/bin"

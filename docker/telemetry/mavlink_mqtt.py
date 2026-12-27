@@ -13,11 +13,15 @@ Topics  aquarius/<FLEET>/drone/<i>/<stream>, payload one flat JSON object {"t": 
   battery   {pct, voltage, current}                            1 Hz, retained
   gps       {fix_type, sats, eph, epv}                         1 Hz
   health    {gyro_ok, accel_ok, mag_ok, baro_ok, gps_ok, all_ok, load}   1 Hz
-  mission   {seq, total}  (total 0 = no mission)               on change
+  mission   {seq, total}  (total 0 = no mission)               1 Hz + on change, retained
+  plan      {path, n}  the mission stored in PX4, retained      when PX4 gets a new mission
+            path = JSON text [[seq, lat, lon], ...] (seq = PX4 item, same numbering as mission.seq), n = points
   event     {severity, text}                                   STATUSTEXT
   aquarius/<FLEET>/bridge/online   1 / 0 (MQTT last-will)
 Booleans are sent as 1 / 0 so Telegraf stores them as numbers. No commands over MQTT (§5.2).
-Sends a 1 Hz GCS HEARTBEAT (PX4 forwards STATUSTEXT only to GCS links) and SET_MESSAGE_INTERVAL, nothing else.
+Sends a 1 Hz GCS HEARTBEAT (PX4 forwards STATUSTEXT only to GCS links), SET_MESSAGE_INTERVAL and the read-only
+mission download (MISSION_REQUEST_LIST / _INT / ACK), nothing else. The plan is read back from the drone, so it is
+what PX4 really flies, whoever uploaded it (coverage_mission.py voronoi / mcpp, mission_cli.py goto, QGC).
 
 Env: MAVLINK_IN=udpin:0.0.0.0:14700  MQTT_URL=mqtt://127.0.0.1:1883  MQTT_USER / MQTT_PASS
      FLEET=sim  POS_RATE=10  ATT_RATE=10  OFFLINE_S=3
@@ -26,6 +30,7 @@ import json
 import math
 import os
 import signal
+import struct
 import sys
 import time
 from urllib.parse import urlparse
@@ -41,6 +46,10 @@ POS_RATE = float(os.environ.get('POS_RATE') or 10)
 ATT_RATE = float(os.environ.get('ATT_RATE') or 10)
 OFFLINE_S = float(os.environ.get('OFFLINE_S') or 3)
 PREFIX = f'aquarius/{FLEET}'
+SYSID, COMPID = 246, 191  # this bridge on the MAVLink network
+PLAN_RETRY_S = 1.0        # mission download: ask again after this long without an answer ...
+PLAN_TRIES = 5            # ... this many times, then start over after PLAN_RESTART_S
+PLAN_RESTART_S = 10.0
 
 M = mavutil.mavlink
 # MAVLink streams asked from PX4 per drone (message id -> Hz); the link's "normal" mode sends the rest
@@ -53,6 +62,20 @@ SYSTEM_STATUS = {0: 'uninit', 1: 'boot', 2: 'calibrating', 3: 'standby', 4: 'act
 SENSORS = {'gyro_ok': M.MAV_SYS_STATUS_SENSOR_3D_GYRO, 'accel_ok': M.MAV_SYS_STATUS_SENSOR_3D_ACCEL,
            'mag_ok': M.MAV_SYS_STATUS_SENSOR_3D_MAG, 'baro_ok': M.MAV_SYS_STATUS_SENSOR_ABSOLUTE_PRESSURE,
            'gps_ok': M.MAV_SYS_STATUS_SENSOR_GPS}
+# mission items that are a place to fly to (the rest: speed, camera, RTL, ... have no position)
+NAV_CMDS = {M.MAV_CMD_NAV_WAYPOINT, M.MAV_CMD_NAV_TAKEOFF, M.MAV_CMD_NAV_LAND, M.MAV_CMD_NAV_LOITER_UNLIM,
+            M.MAV_CMD_NAV_LOITER_TIME, M.MAV_CMD_NAV_LOITER_TO_ALT}
+
+
+def mission_id(msg):
+    """MISSION_CURRENT.mission_id (PX4's checksum of the mission), 0 = not sent.
+
+    Read from the raw payload (offset 6, uint32): pymavlink's dialect does not have this newer field yet.
+    MAVLink 2 cuts zero bytes off the end of a payload, so pad it again."""
+    buf = bytes(msg.get_msgbuf())
+    if buf[0] != 0xFD:   # MAVLink 1 has no extension fields
+        return 0
+    return struct.unpack_from('<I', buf[10:10 + buf[1]].ljust(10, b'\0'), 6)[0]
 
 
 def now_ms():
@@ -69,6 +92,12 @@ class Drone:
         self.status_sent = 0.0
         self.mission = None
         self.text_parts = []      # STATUSTEXT chunks
+        self.plan_key = None      # (total, mission_id) of the mission last asked for
+        self.plan_state = None    # download: None = idle, 'count' = waiting for MISSION_COUNT, 'items', 'failed'
+        self.plan_items = []      # downloaded MISSION_ITEM_INT, in order
+        self.plan_count = 0
+        self.plan_tries = 0
+        self.plan_asked = 0.0
         self.last_pub = {}        # stream -> monotonic time (rate limit)
 
 
@@ -86,7 +115,7 @@ class Bridge:
         self.mq.reconnect_delay_set(1, 10)
         self.mq.connect_async(MQTT_URL.hostname or '127.0.0.1', MQTT_URL.port or 1883, keepalive=15)
         self.mq.loop_start()
-        self.mav = mavutil.mavlink_connection(MAVLINK_IN, source_system=246, source_component=191)
+        self.mav = mavutil.mavlink_connection(MAVLINK_IN, source_system=SYSID, source_component=COMPID)
         print(f'MAVLink {MAVLINK_IN} -> MQTT {PREFIX}/drone/<i>/<stream>', flush=True)
 
     def pub(self, d, stream, data, qos=0, retain=False, rate=None):
@@ -102,6 +131,52 @@ class Bridge:
         for msg_id, hz in INTERVALS.items():
             self.mav.mav.command_long_send(d.i + 1, 1, M.MAV_CMD_SET_MESSAGE_INTERVAL, 0,
                                            msg_id, 1e6 / hz, 0, 0, 0, 0, 0)
+
+    # -- mission download (MAVLink mission protocol, read only) -----------------------------------------
+    def plan_start(self, d):
+        d.plan_state, d.plan_items, d.plan_count, d.plan_tries = 'count', [], 0, 0
+        self.plan_ask(d)
+
+    def plan_ask(self, d):   # the list first, then item by item
+        d.plan_asked = time.monotonic()
+        d.plan_tries += 1
+        if d.plan_state == 'count':
+            self.mav.mav.mission_request_list_send(d.i + 1, 1, M.MAV_MISSION_TYPE_MISSION)
+        else:
+            self.mav.mav.mission_request_int_send(d.i + 1, 1, len(d.plan_items), M.MAV_MISSION_TYPE_MISSION)
+
+    def plan_message(self, d, msg):   # MISSION_COUNT / MISSION_ITEM_INT
+        if (msg.target_system, msg.target_component) != (SYSID, COMPID) or msg.mission_type != 0:
+            return   # MISSION_COUNT is also sent to whoever else downloads
+        if msg.get_type() == 'MISSION_COUNT' and d.plan_state == 'count':
+            d.plan_state, d.plan_count = 'items', msg.count
+        elif msg.get_type() == 'MISSION_ITEM_INT' and d.plan_state == 'items' and msg.seq == len(d.plan_items):
+            d.plan_items.append(msg)
+        else:
+            return   # late or repeated answer
+        d.plan_tries = 0
+        if len(d.plan_items) < d.plan_count:
+            self.plan_ask(d)
+            return
+        self.mav.mav.mission_ack_send(d.i + 1, 1, M.MAV_MISSION_ACCEPTED, M.MAV_MISSION_TYPE_MISSION)
+        d.plan_state = None
+        path = [[m.seq, m.x / 1e7, m.y / 1e7] for m in d.plan_items if m.command in NAV_CMDS and (m.x or m.y)]
+        print(f'drone{d.i}: plan {len(path)} points ({d.plan_count} mission items)', flush=True)
+        self.pub(d, 'plan', dict(path=json.dumps(path, separators=(',', ':')), n=len(path)), qos=1, retain=True)
+
+    def check_plan(self, d):   # every second: repeat a lost request
+        t = time.monotonic()
+        if not d.online or d.plan_state is None:
+            return
+        if d.plan_state == 'failed':
+            if t - d.plan_asked >= PLAN_RESTART_S:
+                self.plan_start(d)
+        elif t - d.plan_asked >= PLAN_RETRY_S:
+            if d.plan_tries < PLAN_TRIES:
+                self.plan_ask(d)
+            else:
+                print(f'drone{d.i}: mission download got no answer, again in {PLAN_RESTART_S:g} s', flush=True)
+                d.plan_state = 'failed'
 
     def set_online(self, d, online):   # on change; check_offline() repeats it every second
         if online == d.online:
@@ -123,6 +198,7 @@ class Bridge:
         if t == 'HEARTBEAT':
             if not d.online:
                 self.request_streams(d)   # again after a PX4 restart
+                d.plan_key = None         # and read the plan again (next MISSION_CURRENT)
             d.last_hb = time.monotonic()
             self.set_online(d, True)
             d.status.update(armed=int(bool(msg.base_mode & M.MAV_MODE_FLAG_SAFETY_ARMED)),
@@ -168,9 +244,15 @@ class Bridge:
         elif t == 'MISSION_CURRENT':
             total = getattr(msg, 'total', 0)
             m = (msg.seq, 0 if total == 65535 else total)   # UINT16_MAX = no mission
-            if m != d.mission:
-                d.mission = m
-                self.pub(d, 'mission', dict(seq=m[0], total=m[1]), qos=1)
+            # on change, and every second: a change that Telegraf / the DB missed must not hide the progress
+            changed, d.mission = m != d.mission, m
+            self.pub(d, 'mission', dict(seq=m[0], total=m[1]), qos=1, retain=True, rate=None if changed else 1)
+            key = (m[1], mission_id(msg))   # the id also changes for a new plan with the same item count
+            if key != d.plan_key:
+                d.plan_key = key
+                self.plan_start(d)
+        elif t in ('MISSION_COUNT', 'MISSION_ITEM_INT'):
+            self.plan_message(d, msg)
         elif t == 'STATUSTEXT':
             text = msg.text if isinstance(msg.text, str) else msg.text.decode(errors='replace')
             text = text.rstrip('\x00')
@@ -198,6 +280,7 @@ class Bridge:
                 self.set_online(d, False)
             # 1 Hz either way: Grafana treats "no message for 5 s" as offline (bridge gone)
             self.pub(d, 'online', {'online': int(d.online)}, qos=1, retain=True, rate=1)
+            self.check_plan(d)
 
     def run(self):
         next_check = 0.0

@@ -600,8 +600,8 @@
     },
     {
       "type": "geomap",
-      "title": "Position and flight path",
-      "description": "Track = time range, big dot = last position. Same GPS as QGC (Gazebo world origin, KMUTT).",
+      "title": "Position, flight path and mission plan",
+      "description": "White line + squares = plan stored in the drone (waypoints of the planner, read back from PX4). Coloured line = flown track in the time range, big dot = last position. Colour = drone. Same GPS as QGC (Gazebo world origin, KMUTT).",
       "targets": [
         {
           "refId": "A",
@@ -624,6 +624,28 @@
           "rawQuery": true,
           "format": "table",
           "rawSql": "SELECT DISTINCT ON (drone::int) time, lat, lon, alt_rel, drone::int AS drone\nFROM \"position\"\nWHERE fleet = '$fleet' AND drone IN ($drone) AND time > now() - interval '1 hour' AND lat IS NOT NULL\nORDER BY drone::int, time DESC"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aquarius-tsdb"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH plan AS (\n  -- newest plan per drone (mission read back from PX4 by mavlink_mqtt.py); path = [[seq, lat, lon], ...]\n  SELECT DISTINCT ON (drone::int) drone, path\n  FROM \"plan\"\n  WHERE fleet = '$fleet' AND drone IN ($drone) AND path IS NOT NULL\n  ORDER BY drone::int, time DESC\n), wp AS (\n  SELECT drone, n, (p->>0)::int AS seq, (p->>1)::float8 AS lat, (p->>2)::float8 AS lon\n  FROM plan, jsonb_array_elements(path::jsonb) WITH ORDINALITY AS e(p, n)\n), leg AS (\n  SELECT *, lead(lat) OVER w AS lat2, lead(lon) OVER w AS lon2 FROM wp WINDOW w AS (PARTITION BY drone ORDER BY n)\n), len AS (\n  SELECT *, 111320 * sqrt((lat2 - lat) ^ 2 + ((lon2 - lon) * cos(radians(lat))) ^ 2) AS m FROM leg WHERE lat2 IS NOT NULL\n), step AS (\n  -- a dot every 2 m, further apart on long plans (at most ~600 dots per drone)\n  SELECT drone, greatest(2, sum(m) / 600) AS s FROM len GROUP BY drone\n)\nSELECT drone::int AS drone, lat + (lat2 - lat) * k / c AS lat, lon + (lon2 - lon) * k / c AS lon\nFROM len JOIN step USING (drone), LATERAL (SELECT greatest(1, ceil(m / s))::int AS c) q, LATERAL generate_series(0, c - 1) AS k\nORDER BY drone, n, k"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "aquarius-tsdb"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH plan AS (\n  -- newest plan per drone (mission read back from PX4 by mavlink_mqtt.py); path = [[seq, lat, lon], ...]\n  SELECT DISTINCT ON (drone::int) drone, path\n  FROM \"plan\"\n  WHERE fleet = '$fleet' AND drone IN ($drone) AND path IS NOT NULL\n  ORDER BY drone::int, time DESC\n), wp AS (\n  SELECT drone, n, (p->>0)::int AS seq, (p->>1)::float8 AS lat, (p->>2)::float8 AS lon\n  FROM plan, jsonb_array_elements(path::jsonb) WITH ORDINALITY AS e(p, n)\n)\nSELECT wp.drone::int AS drone, wp.n AS waypoint, wp.lat, wp.lon,\n       CASE WHEN wp.seq < m.seq THEN 'passed' ELSE 'to fly' END AS state\nFROM wp LEFT JOIN LATERAL (\n  SELECT seq FROM \"mission\" WHERE fleet = '$fleet' AND drone = wp.drone AND seq IS NOT NULL ORDER BY time DESC LIMIT 1\n) m ON true\nORDER BY 1, 2"
         }
       ],
       "fieldConfig": {
@@ -714,7 +736,7 @@
           "allLayers": true,
           "lat": 13.6508,
           "lon": 100.4938,
-          "zoom": 18,
+          "zoom": 19,
           "padding": 25,
           "maxZoom": 19
         },
@@ -733,6 +755,79 @@
           }
         },
         "layers": [
+          {
+            "type": "markers",
+            "name": "Plan",
+            "tooltip": false,
+            "filterData": {
+              "id": "byRefId",
+              "options": "C"
+            },
+            "location": {
+              "mode": "coords",
+              "latitude": "lat",
+              "longitude": "lon"
+            },
+            "config": {
+              "showLegend": false,
+              "style": {
+                "color": {
+                  "fixed": "#ffffff"
+                },
+                "size": {
+                  "fixed": 1.5,
+                  "min": 1.5,
+                  "max": 1.5
+                },
+                "opacity": 0.8,
+                "symbol": {
+                  "mode": "fixed",
+                  "fixed": "img/icons/marker/circle.svg"
+                },
+                "symbolAlign": {
+                  "horizontal": "center",
+                  "vertical": "center"
+                }
+              }
+            }
+          },
+          {
+            "type": "markers",
+            "name": "Plan waypoints",
+            "tooltip": true,
+            "filterData": {
+              "id": "byRefId",
+              "options": "D"
+            },
+            "location": {
+              "mode": "coords",
+              "latitude": "lat",
+              "longitude": "lon"
+            },
+            "config": {
+              "showLegend": false,
+              "style": {
+                "color": {
+                  "field": "drone",
+                  "fixed": "#8e8d86"
+                },
+                "size": {
+                  "fixed": 5,
+                  "min": 5,
+                  "max": 5
+                },
+                "opacity": 0.8,
+                "symbol": {
+                  "mode": "fixed",
+                  "fixed": "img/icons/marker/square.svg"
+                },
+                "symbolAlign": {
+                  "horizontal": "center",
+                  "vertical": "center"
+                }
+              }
+            }
+          },
           {
             "type": "markers",
             "name": "Track",
